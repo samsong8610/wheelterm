@@ -1,0 +1,117 @@
+use serde::{Deserialize, Serialize};
+
+use crate::profile::TransportKind;
+use crate::tunnel::TunnelRule;
+
+/// Typed transport configuration (extensible via enum variants).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TransportConfig {
+    Ssh(SshTransportConfig),
+    Serial(SerialTransportConfig),
+}
+
+impl TransportConfig {
+    pub fn kind(&self) -> TransportKind {
+        match self {
+            Self::Ssh(_) => TransportKind::Ssh,
+            Self::Serial(_) => TransportKind::Serial,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshTransportConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    #[serde(default)]
+    pub tunnels: Vec<TunnelRule>,
+    #[serde(default)]
+    pub strict_host_key_checking: bool,
+    #[serde(default)]
+    pub agent_forwarding: bool,
+}
+
+impl Default for SshTransportConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 22,
+            username: String::new(),
+            tunnels: Vec::new(),
+            strict_host_key_checking: true,
+            agent_forwarding: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SerialTransportConfig {
+    pub port_name: String,
+    pub baud_rate: u32,
+    #[serde(default = "default_data_bits")]
+    pub data_bits: u8,
+    #[serde(default = "default_stop_bits")]
+    pub stop_bits: StopBits,
+    #[serde(default)]
+    pub parity: Parity,
+    #[serde(default)]
+    pub flow_control: FlowControl,
+    #[serde(default = "default_encoding")]
+    pub encoding: String,
+    #[serde(default)]
+    pub hex_mode: bool,
+}
+
+fn default_data_bits() -> u8 {
+    8
+}
+
+fn default_stop_bits() -> StopBits {
+    StopBits::One
+}
+
+fn default_encoding() -> String {
+    "utf-8".to_string()
+}
+
+impl Default for SerialTransportConfig {
+    fn default() -> Self {
+        Self {
+            port_name: String::new(),
+            baud_rate: 115_200,
+            data_bits: default_data_bits(),
+            stop_bits: default_stop_bits(),
+            parity: Parity::None,
+            flow_control: FlowControl::None,
+            encoding: default_encoding(),
+            hex_mode: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopBits {
+    One,
+    Two,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Parity {
+    #[default]
+    None,
+    Odd,
+    Even,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowControl {
+    #[default]
+    None,
+    Software,
+    Hardware,
+}
