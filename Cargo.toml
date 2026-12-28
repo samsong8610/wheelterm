@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wheelterm-core",
+    "crates/wheelterm-terminal",
+    "crates/wheelterm-transport-ssh",
+    "crates/wheelterm-transport-serial",
+    "crates/wheelterm-storage",
+    "crates/wheelterm-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+license = "Apache-2.0"
+authors = ["WheelTerm Contributors"]
+repository = "https://github.com/samsong8610/wheelterm"
+homepage = "https://github.com/samsong8610/wheelterm"
+description = "WheelTerm — GPU-rendered Rust remote connection client (Wheel series)"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+uuid = { version = "=1.11.0", features = ["v4", "serde"] }
+async-trait = "0.1"
+tokio = { version = "=1.42.0", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+wheelterm-core = { path = "crates/wheelterm-core" }
+wheelterm-terminal = { path = "crates/wheelterm-terminal" }
+wheelterm-transport-ssh = { path = "crates/wheelterm-transport-ssh" }
+wheelterm-transport-serial = { path = "crates/wheelterm-transport-serial" }
+wheelterm-storage = { path = "crates/wheelterm-storage" }

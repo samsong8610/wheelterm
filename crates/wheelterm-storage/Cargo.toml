@@ -1,0 +1,19 @@
+[package]
+name = "wheelterm-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Profile and secret persistence for WheelTerm"
+
+[dependencies]
+wheelterm-core.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
+wheelterm-core.workspace = true

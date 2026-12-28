@@ -1,0 +1,20 @@
+[package]
+name = "wheelterm-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "WheelTerm domain models, traits, and provider registry"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+async-trait.workspace = true
+futures = "0.3"
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,52 @@
+//! WheelTerm application entry — Phase 0 headless bootstrap; enable `gui` for gpui-kit spike.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use tracing::info;
+use wheelterm_core::ProviderRegistry;
+use wheelterm_transport_serial::SerialProvider;
+use wheelterm_transport_ssh::SshProvider;
+
+fn build_registry() -> ProviderRegistry {
+    let mut registry = ProviderRegistry::new();
+    registry
+        .register(Arc::new(SshProvider::new()))
+        .expect("register ssh");
+    registry
+        .register(Arc::new(SerialProvider::new()))
+        .expect("register serial");
+    registry
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
+
+    let registry = build_registry();
+    let kinds: Vec<_> = registry.kinds().collect();
+    info!(?kinds, "WheelTerm providers registered");
+
+    if cfg!(feature = "gui") {
+        info!("gui feature enabled — gpui-kit spike attaches here (Phase 0)");
+    } else {
+        info!("running headless bootstrap (default); build with --features gui for UI spike");
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wheelterm_core::TransportKind;
+
+    #[test]
+    fn registry_has_ssh_and_serial() {
+        let registry = build_registry();
+        assert!(registry.get(TransportKind::Ssh).is_ok());
+        assert!(registry.get(TransportKind::Serial).is_ok());
+    }
+}

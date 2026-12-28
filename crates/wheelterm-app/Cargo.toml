@@ -1,0 +1,29 @@
+[package]
+name = "wheelterm-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "WheelTerm application binary"
+
+[[bin]]
+name = "wheelterm"
+path = "src/main.rs"
+
+[features]
+default = []
+# Phase 0: enable gpui-kit spike (requires GPU stack; not used in headless CI).
+gui = []
+
+[dependencies]
+wheelterm-core.workspace = true
+wheelterm-terminal.workspace = true
+wheelterm-transport-ssh.workspace = true
+wheelterm-transport-serial.workspace = true
+wheelterm-storage.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
