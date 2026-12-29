@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use parking_lot::RwLock;
 use russh::client::{self, connect_stream, Config};
-use russh::keys::agent::client::AgentClient;
+use russh::keys::agent::client::{AgentClient, AgentStream};
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::AbortHandle;
@@ -22,7 +22,34 @@ use crate::tunnel::TunnelManager;
 
 type ClientHandle = client::Handle<WheeltermSshHandler>;
 
+type DynAgentClient = AgentClient<Box<dyn AgentStream + Send + Unpin + 'static>>;
+
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Connect to the platform SSH agent (Unix socket, Windows named pipe, or Pageant).
+async fn connect_ssh_agent() -> Result<DynAgentClient, CoreError> {
+    #[cfg(unix)]
+    {
+        AgentClient::connect_env()
+            .await
+            .map(|client| client.dynamic())
+            .map_err(|err| CoreError::Auth(format!("SSH agent unavailable: {err}")))
+    }
+    #[cfg(windows)]
+    {
+        const OPENSSH_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
+        let pipe_err = AgentClient::connect_named_pipe(OPENSSH_PIPE).await;
+        if let Ok(client) = pipe_err {
+            return Ok(client.dynamic());
+        }
+        match AgentClient::connect_pageant().await {
+            Ok(client) => Ok(client.dynamic()),
+            Err(pageant_err) => Err(CoreError::Auth(format!(
+                "SSH agent unavailable (tried OpenSSH pipe `{OPENSSH_PIPE}`: {pipe_err}; Pageant: {pageant_err})"
+            ))),
+        }
+    }
+}
 
 pub struct SshConnection {
     pub host: String,
@@ -339,7 +366,7 @@ async fn authenticate(
     }
 
     if cfg.use_ssh_agent {
-        match AgentClient::connect_env().await {
+        match connect_ssh_agent().await {
             Ok(mut agent) => {
                 if let Some(binding) = session.agent_session_binding() {
                     let _ = agent.bind_session(binding, false).await;

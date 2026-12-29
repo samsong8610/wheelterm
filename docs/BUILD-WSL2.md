@@ -61,12 +61,20 @@ cargo run -p wheelterm-app --features gui
 
 ```bash
 # 一次性安装
+sudo apt-get update
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nasm
 cargo install cargo-xwin
 rustup target add x86_64-pc-windows-msvc
 
 # 交叉链接（从 WSL2 Linux 主机）
 cd /path/to/wheelterm
 cargo xwin build -p wheelterm-app --features gui --target x86_64-pc-windows-msvc --release
+```
+
+`nasm` 为 `aws-lc-sys` 在 `x86_64-pc-windows-msvc` 交叉编译时生成汇编所必需。若暂时无法安装 `nasm`，可临时设置 `AWS_LC_SYS_NO_ASM=1`（性能略差，仅作权宜之计）：
+
+```bash
+AWS_LC_SYS_NO_ASM=1 cargo xwin build -p wheelterm-app --features gui --target x86_64-pc-windows-msvc --release
 ```
 
 产物：`target/x86_64-pc-windows-msvc/release/wheelterm-app.exe`（具体二进制名以 crate 为准）。

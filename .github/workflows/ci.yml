@@ -52,3 +52,20 @@ jobs:
 
       - name: cargo check gui
         run: cargo check -p wheelterm-app --features gui
+
+  windows-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo check workspace
+        run: cargo check --workspace
+
+      - name: cargo check gui
+        run: cargo check -p wheelterm-app --features gui
