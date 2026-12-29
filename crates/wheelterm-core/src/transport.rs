@@ -49,6 +49,33 @@ pub struct SshTransportConfig {
     /// Authenticate with keys from the local SSH agent (`SSH_AUTH_SOCK`).
     #[serde(default)]
     pub use_ssh_agent: bool,
+    /// Ordered bastion hops (`ProxyJump`); each hop is reached through the previous connection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proxy_jump: Vec<SshProxyHop>,
+}
+
+/// One hop in a `ProxyJump` chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshProxyHop {
+    pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+}
+
+fn default_ssh_port() -> u16 {
+    22
+}
+
+impl Default for SshProxyHop {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 22,
+            username: None,
+        }
+    }
 }
 
 const fn default_true() -> bool {
@@ -70,6 +97,7 @@ impl Default for SshTransportConfig {
             strict_host_key_checking: true,
             agent_forwarding: false,
             use_ssh_agent: false,
+            proxy_jump: Vec::new(),
         }
     }
 }

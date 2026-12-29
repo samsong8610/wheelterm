@@ -2,6 +2,7 @@
 
 mod capabilities;
 mod error;
+mod file_transfer;
 pub mod middleware;
 mod profile;
 mod provider;
@@ -12,6 +13,7 @@ mod tunnel;
 
 pub use capabilities::{FileTransferCapable, TunnelCapable};
 pub use error::{CoreError, CoreResult};
+pub use file_transfer::{RemoteDirEntry, TransferCancellation, TransferProgress};
 pub use middleware::{
     MultilinePasteGuard, OscFilterMiddleware, PasteContext, PasteIntercept, PasteMiddleware,
 };
@@ -21,7 +23,7 @@ pub use registry::ProviderRegistry;
 pub use session::{SessionHandle, SessionId, SessionMiddleware, TerminalSession};
 pub use transport::{
     FlowControl, LocalShellTransportConfig, NewlineConversion, Parity, SerialTransportConfig,
-    SshTransportConfig, StopBits, TransportConfig,
+    SshProxyHop, SshTransportConfig, StopBits, TransportConfig,
 };
 pub use tunnel::{DynamicTunnel, LocalTunnel, RemoteTunnel, TunnelRule, TunnelSnapshot};
 

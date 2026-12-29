@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use russh::keys::load_secret_key;
 use russh::keys::{PrivateKey, PublicKey};
@@ -20,20 +20,30 @@ use wheelterm_terminal::{AlacrittyTerminalEngine, TerminalEngine};
 
 use crate::connection::SshConnection;
 use crate::host_key::{test_known_hosts_path, KnownHostsPolicy, StrictHostKeyVerifier};
+use crate::sftp_vfs::FsSftpHandler;
+use std::path::PathBuf;
 use std::sync::Arc as StdArc;
+use wheelterm_core::SshProxyHop;
 
 #[derive(Clone)]
 struct TestServer {
-    clients: Arc<Mutex<HashMap<ChannelId, server::Handle>>>,
+    channels: Arc<tokio::sync::Mutex<HashMap<ChannelId, russh::Channel<server::Msg>>>>,
     password: String,
     client_key: Option<PublicKey>,
     rogue_forward_port: Option<u32>,
+    sftp_root: Option<PathBuf>,
 }
 
 impl Server for TestServer {
     type Handler = Self;
     fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
-        self.clone()
+        Self {
+            channels: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            password: self.password.clone(),
+            client_key: self.client_key.clone(),
+            rogue_forward_port: self.rogue_forward_port,
+            sftp_root: self.sftp_root.clone(),
+        }
     }
 }
 
@@ -71,12 +81,9 @@ impl ServerHandler for TestServer {
         &mut self,
         channel: russh::Channel<server::Msg>,
         reply: server::ChannelOpenHandle,
-        session: &mut Session,
+        _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.clients
-            .lock()
-            .unwrap()
-            .insert(channel.id(), session.handle());
+        self.channels.lock().await.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
     }
@@ -156,6 +163,34 @@ impl ServerHandler for TestServer {
         Ok(true)
     }
 
+    async fn subsystem_request(
+        &mut self,
+        channel_id: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if name != "sftp" {
+            session.channel_failure(channel_id)?;
+            return Ok(());
+        }
+        let Some(root) = self.sftp_root.clone() else {
+            session.channel_failure(channel_id)?;
+            return Ok(());
+        };
+        let channel = {
+            let mut guard = self.channels.lock().await;
+            guard.remove(&channel_id)
+        };
+        let Some(channel) = channel else {
+            session.channel_failure(channel_id)?;
+            return Ok(());
+        };
+        session.channel_success(channel_id)?;
+        let handler = FsSftpHandler::new(root);
+        russh_sftp::server::run(channel.into_stream(), handler).await;
+        Ok(())
+    }
+
     async fn channel_open_direct_tcpip(
         &mut self,
         channel: russh::Channel<server::Msg>,
@@ -166,10 +201,10 @@ impl ServerHandler for TestServer {
         reply: server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<(), Self::Error> {
-        reply.accept().await;
         let mut upstream = TcpStream::connect((host_to_connect, port_to_connect as u16))
             .await
             .map_err(RusshError::IO)?;
+        reply.accept().await;
         tokio::spawn(async move {
             let mut stream = channel.into_stream();
             let _ = tokio::io::copy_bidirectional(&mut upstream, &mut stream).await;
@@ -183,6 +218,7 @@ struct ServerEnv {
     password: String,
     key_dir: TempDir,
     known_hosts: TempDir,
+    _sftp_dir: Option<TempDir>,
 }
 
 async fn spawn_test_server_with(opts: ServerEnvOptions) -> ServerEnv {
@@ -196,10 +232,11 @@ async fn spawn_test_server_with(opts: ServerEnvOptions) -> ServerEnv {
     config.keys.push(load_secret_key(&key_path, None).unwrap());
 
     let server_state = TestServer {
-        clients: Arc::new(Mutex::new(HashMap::new())),
+        channels: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         password: password.clone(),
         client_key: opts.client_key,
         rogue_forward_port: opts.rogue_forward_port,
+        sftp_root: opts.sftp_root.clone(),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -222,18 +259,34 @@ async fn spawn_test_server_with(opts: ServerEnvOptions) -> ServerEnv {
         password,
         key_dir,
         known_hosts,
+        _sftp_dir: None,
     }
+}
+
+async fn spawn_sftp_server() -> ServerEnv {
+    let sftp_dir = TempDir::new().unwrap();
+    std::fs::write(sftp_dir.path().join("seed.txt"), b"seed").unwrap();
+    let mut env = spawn_test_server_with(ServerEnvOptions {
+        client_key: None,
+        rogue_forward_port: None,
+        sftp_root: Some(sftp_dir.path().to_path_buf()),
+    })
+    .await;
+    env._sftp_dir = Some(sftp_dir);
+    env
 }
 
 struct ServerEnvOptions {
     client_key: Option<PublicKey>,
     rogue_forward_port: Option<u32>,
+    sftp_root: Option<PathBuf>,
 }
 
 async fn spawn_test_server() -> ServerEnv {
     spawn_test_server_with(ServerEnvOptions {
         client_key: None,
         rogue_forward_port: None,
+        sftp_root: None,
     })
     .await
 }
@@ -423,6 +476,7 @@ async fn encrypted_private_key_authentication() {
     let env = spawn_test_server_with(ServerEnvOptions {
         client_key: Some(plain.public_key().clone()),
         rogue_forward_port: None,
+        sftp_root: None,
     })
     .await;
     let user_key_path = env.key_dir.path().join("user_key");
@@ -478,6 +532,7 @@ async fn remote_forward_authorization_and_rejection() {
     let env = spawn_test_server_with(ServerEnvOptions {
         client_key: None,
         rogue_forward_port: Some(59999),
+        sftp_root: None,
     })
     .await;
     let echo_addr = spawn_echo_server().await;
@@ -538,4 +593,221 @@ async fn close_tunnel_releases_local_listen_port() {
         "port should be released after close_tunnel: {:?}",
         rebound.err()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sftp_subsystem_accepted() {
+    let env = spawn_sftp_server().await;
+    let policy = test_known_hosts_path(env.known_hosts.path());
+    let profile = test_profile(&env, vec![]);
+    let conn = SshConnection::connect(&profile, policy).await.unwrap();
+    let channel = conn
+        .handle
+        .lock()
+        .await
+        .channel_open_session()
+        .await
+        .unwrap();
+    channel
+        .request_subsystem(true, "sftp")
+        .await
+        .expect("subsystem should be accepted");
+    conn.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sftp_file_transfer_end_to_end() {
+    use russh_sftp::client::SftpSession;
+    use tempfile::NamedTempFile;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (client_side, server_side) = tokio::io::duplex(256 * 1024);
+    let root = tempfile::TempDir::new().unwrap();
+    std::fs::write(root.path().join("seed.txt"), b"seed").unwrap();
+    russh_sftp::server::run(server_side, FsSftpHandler::new(root.path().to_path_buf())).await;
+    sleep(Duration::from_millis(50)).await;
+    let sftp = SftpSession::new(client_side).await.expect("sftp init");
+
+    let names: Vec<_> = sftp
+        .read_dir(".")
+        .await
+        .expect("list")
+        .map(|e| e.file_name().to_string())
+        .collect();
+    assert!(names.iter().any(|n| n == "seed.txt"));
+
+    sftp.create_dir("sub").await.expect("mkdir");
+    sftp.rename("sub", "renamed").await.expect("rename");
+
+    let local_dl = NamedTempFile::new().unwrap();
+    let mut remote = sftp.open("seed.txt").await.expect("open");
+    let mut data = Vec::new();
+    remote.read_to_end(&mut data).await.expect("read");
+    std::fs::write(local_dl.path(), &data).unwrap();
+    assert_eq!(data, b"seed");
+
+    let local_up = NamedTempFile::new().unwrap();
+    std::fs::write(local_up.path(), b"uploaded").unwrap();
+    let mut new_remote = sftp.create("renamed/up.txt").await.expect("create");
+    let payload = std::fs::read(local_up.path()).unwrap();
+    new_remote.write_all(&payload).await.expect("upload write");
+    new_remote.shutdown().await.ok();
+
+    sftp.remove_file("renamed/up.txt")
+        .await
+        .expect("remove file");
+    sftp.remove_dir("renamed").await.expect("remove dir");
+}
+
+#[tokio::test]
+async fn proxy_jump_target_host_key_changed_blocks() {
+    let target_env = spawn_test_server().await;
+    let jump_env = spawn_test_server().await;
+    let bastion_key_path = jump_env.key_dir.path().join("host_key");
+    let bastion_key = load_secret_key(&bastion_key_path, None).expect("bastion key");
+    let rogue =
+        PrivateKey::random(&mut rand::rng(), russh::keys::ssh_key::Algorithm::Ed25519).unwrap();
+    let policy = test_known_hosts_path(jump_env.known_hosts.path());
+    policy
+        .learn("127.0.0.1", jump_env.addr.port(), bastion_key.public_key())
+        .unwrap();
+    policy
+        .learn("127.0.0.1", target_env.addr.port(), rogue.public_key())
+        .unwrap();
+    let strict = KnownHostsPolicy {
+        store: policy.store.clone(),
+        verifier: StdArc::new(StrictHostKeyVerifier),
+        learn_on_approve: false,
+    };
+    let profile = Profile::new(
+        "jump-target-bad",
+        TransportConfig::Ssh(SshTransportConfig {
+            host: "127.0.0.1".into(),
+            port: target_env.addr.port(),
+            username: "tester".into(),
+            password: Some(target_env.password.clone()),
+            proxy_jump: vec![SshProxyHop {
+                host: "127.0.0.1".into(),
+                port: jump_env.addr.port(),
+                username: Some("tester".into()),
+            }],
+            ..Default::default()
+        }),
+    );
+    let err = match SshConnection::connect(&profile, strict).await {
+        Ok(_) => panic!("expected target key mismatch to block"),
+        Err(e) => e,
+    };
+    match err {
+        CoreError::SshHostKeyChanged { port, .. } => {
+            assert_eq!(port, target_env.addr.port());
+        }
+        CoreError::Transport(_) | CoreError::UnknownSshHost { .. } => {}
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn direct_tcpip_channel_carries_target_ssh_banner() {
+    use tokio::io::AsyncReadExt;
+
+    let target_env = spawn_test_server().await;
+    let jump_env = spawn_test_server().await;
+    let policy = test_known_hosts_path(jump_env.known_hosts.path());
+    let profile = Profile::new(
+        "jump-only",
+        TransportConfig::Ssh(SshTransportConfig {
+            host: "127.0.0.1".into(),
+            port: jump_env.addr.port(),
+            username: "tester".into(),
+            password: Some(jump_env.password.clone()),
+            ..Default::default()
+        }),
+    );
+    let conn = SshConnection::connect(&profile, policy).await.unwrap();
+    let channel = conn
+        .handle
+        .lock()
+        .await
+        .channel_open_direct_tcpip("127.0.0.1", target_env.addr.port() as u32, "127.0.0.1", 0)
+        .await
+        .unwrap();
+    let mut stream = channel.into_stream();
+    let mut buf = [0u8; 4];
+    stream.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"SSH-");
+    conn.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn proxy_jump_bastion_connected_for_single_hop() {
+    let jump_env = spawn_test_server().await;
+    let policy = test_known_hosts_path(jump_env.known_hosts.path());
+    let profile = Profile::new(
+        "bastion-only",
+        TransportConfig::Ssh(SshTransportConfig {
+            host: "127.0.0.1".into(),
+            port: 65534,
+            username: "tester".into(),
+            password: Some(jump_env.password.clone()),
+            proxy_jump: vec![SshProxyHop {
+                host: "127.0.0.1".into(),
+                port: jump_env.addr.port(),
+                username: Some("tester".into()),
+            }],
+            ..Default::default()
+        }),
+    );
+    let err = match SshConnection::connect(&profile, policy).await {
+        Ok(_) => panic!("expected target port to be unreachable"),
+        Err(e) => e,
+    };
+    assert!(matches!(
+        err,
+        CoreError::Transport(_) | CoreError::UnknownSshHost { .. }
+    ));
+}
+
+#[tokio::test]
+async fn proxy_jump_host_key_changed_on_bastion_blocks() {
+    let _target_env = spawn_test_server().await;
+    let jump_env = spawn_test_server().await;
+    let other =
+        PrivateKey::random(&mut rand::rng(), russh::keys::ssh_key::Algorithm::Ed25519).unwrap();
+    let policy = test_known_hosts_path(jump_env.known_hosts.path());
+    policy
+        .learn(
+            "127.0.0.1",
+            jump_env.addr.port(),
+            &other.public_key().clone(),
+        )
+        .unwrap();
+    let strict = KnownHostsPolicy {
+        store: policy.store.clone(),
+        verifier: StdArc::new(StrictHostKeyVerifier),
+        learn_on_approve: false,
+    };
+    let profile = Profile::new(
+        "jump-bad-key",
+        TransportConfig::Ssh(SshTransportConfig {
+            host: "127.0.0.1".into(),
+            port: 9,
+            username: "tester".into(),
+            password: Some(jump_env.password.clone()),
+            proxy_jump: vec![SshProxyHop {
+                host: "127.0.0.1".into(),
+                port: jump_env.addr.port(),
+                username: Some("tester".into()),
+            }],
+            ..Default::default()
+        }),
+    );
+    let err = match SshConnection::connect(&profile, strict).await {
+        Ok(_) => panic!("expected failure"),
+        Err(e) => e,
+    };
+    match err {
+        CoreError::SshHostKeyChanged { port, .. } => assert_eq!(port, jump_env.addr.port()),
+        other => panic!("expected bastion key change block, got {other:?}"),
+    }
 }

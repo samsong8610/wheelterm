@@ -15,13 +15,15 @@ thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 russh.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 fast-socks5.workspace = true
 dashmap.workspace = true
 parking_lot.workspace = true
 futures.workspace = true
 bytes.workspace = true
 anyhow.workspace = true
+russh-sftp = "2.4.0"
+ssh2-config = "0.10.0"
 
 [dev-dependencies]
 wheelterm-terminal.workspace = true

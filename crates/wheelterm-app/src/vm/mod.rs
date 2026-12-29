@@ -8,6 +8,8 @@ mod host_key_confirm;
 mod paste_confirm;
 mod profile_editor;
 mod session_tree;
+mod sftp_panel;
+mod ssh_config_import;
 mod terminal_interaction;
 mod transport_connect;
 mod transport_profiles;
@@ -23,6 +25,8 @@ pub use profile_editor::{
     default_ssh_draft, MemorySecretStore, ProfileEditorService, SshAuthMethod, SshProfileDraft,
 };
 pub use session_tree::{SessionTreeModel, SessionTreeNode};
+pub use sftp_panel::{SftpPanelModel, TransferDirection, TransferTask, TransferTaskState};
+pub use ssh_config_import::SshConfigImportModel;
 pub use terminal_interaction::{SearchMode, TerminalInteractionState};
 pub use transport_connect::{connect_and_open_terminal, registry_with_transports};
 pub use transport_profiles::{
