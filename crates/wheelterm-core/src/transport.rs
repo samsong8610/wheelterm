@@ -26,11 +26,21 @@ pub struct SshTransportConfig {
     pub port: u16,
     pub username: String,
     #[serde(default)]
-    pub tunnels: Vec<TunnelRule>,
+    pub password: Option<String>,
     #[serde(default)]
+    pub private_key_path: Option<String>,
+    #[serde(default)]
+    pub private_key_passphrase: Option<String>,
+    #[serde(default)]
+    pub tunnels: Vec<TunnelRule>,
+    #[serde(default = "default_true")]
     pub strict_host_key_checking: bool,
     #[serde(default)]
     pub agent_forwarding: bool,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 impl Default for SshTransportConfig {
@@ -39,6 +49,9 @@ impl Default for SshTransportConfig {
             host: String::new(),
             port: 22,
             username: String::new(),
+            password: None,
+            private_key_path: None,
+            private_key_passphrase: None,
             tunnels: Vec::new(),
             strict_host_key_checking: true,
             agent_forwarding: false,

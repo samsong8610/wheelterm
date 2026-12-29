@@ -1,5 +1,8 @@
 //! WheelTerm application entry — Phase 0 headless bootstrap; enable `gui` for gpui-kit spike.
 
+#[cfg(feature = "gui")]
+mod gui;
+
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -30,7 +33,11 @@ async fn main() -> Result<()> {
     info!(?kinds, "WheelTerm providers registered");
 
     if cfg!(feature = "gui") {
-        info!("gui feature enabled — gpui-kit spike attaches here (Phase 0)");
+        #[cfg(feature = "gui")]
+        {
+            gui::run();
+            return Ok(());
+        }
     } else {
         info!("running headless bootstrap (default); build with --features gui for UI spike");
     }
