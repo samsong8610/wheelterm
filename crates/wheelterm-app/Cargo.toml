@@ -7,6 +7,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 description = "WheelTerm application binary"
+build = "build.rs"
 
 [[bin]]
 name = "wheelterm"
@@ -15,7 +16,7 @@ path = "src/main.rs"
 [features]
 default = []
 # Phase 0: enable gpui-kit spike (requires GPU stack; not used in headless CI).
-gui = ["dep:gpui-kit", "dep:parking_lot", "dep:crossbeam-channel", "dep:dirs"]
+gui = ["dep:gpui-kit", "dep:parking_lot", "dep:crossbeam-channel"]
 
 [dependencies]
 wheelterm-core.workspace = true
@@ -34,8 +35,13 @@ uuid.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+dirs.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 anyhow.workspace = true
-dirs = { version = "6", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tempfile = "3"

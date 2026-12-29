@@ -4,6 +4,7 @@ mod capabilities;
 mod error;
 mod file_transfer;
 pub mod middleware;
+mod paths;
 mod profile;
 mod provider;
 mod registry;
@@ -17,6 +18,9 @@ pub use error::{CoreError, CoreResult};
 pub use file_transfer::{RemoteDirEntry, TransferCancellation, TransferProgress};
 pub use middleware::{
     MultilinePasteGuard, OscFilterMiddleware, PasteContext, PasteIntercept, PasteMiddleware,
+};
+pub use paths::{
+    is_directory_writable, purge_logs_older_than_retention, purge_stale_logs, WheeltermPaths,
 };
 pub use profile::{BehaviorOnSessionEnd, Profile, ProfileGroup, ProfileId, TransportKind};
 pub use provider::ConnectionProvider;
