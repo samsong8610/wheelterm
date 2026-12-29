@@ -165,10 +165,16 @@ impl SessionBridge {
     }
 
     pub fn write(&self, slot: usize, data: &[u8]) {
-        let _ = self.worker_tx.send(WorkerCmd::Write {
-            slot,
-            data: data.to_vec(),
-        });
+        self.write_slots(&[slot], data);
+    }
+
+    pub fn write_slots(&self, slots: &[usize], data: &[u8]) {
+        for slot in slots {
+            let _ = self.worker_tx.send(WorkerCmd::Write {
+                slot: *slot,
+                data: data.to_vec(),
+            });
+        }
     }
 
     pub fn resize(&self, slot: usize, cols: u16, rows: u16) {

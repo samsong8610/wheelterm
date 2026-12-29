@@ -26,7 +26,9 @@ pub struct TerminalPanel {
     interaction: Mutex<TerminalInteractionState>,
     paste: Mutex<PasteConfirmController>,
     paste_guard: MultilinePasteGuard,
+    write_hook: Mutex<Option<std::sync::Arc<dyn Fn(usize, &[u8]) + Send + Sync>>>,
     preedit: Mutex<String>,
+    pub sync_indicator_active: bool,
     search_input: Entity<InputState>,
     pub close_requested: bool,
 }
@@ -48,7 +50,9 @@ impl TerminalPanel {
             interaction: Mutex::new(TerminalInteractionState::default()),
             paste: Mutex::new(PasteConfirmController::default()),
             paste_guard: MultilinePasteGuard::default(),
+            write_hook: Mutex::new(None),
             preedit: Mutex::new(String::new()),
+            sync_indicator_active: false,
             search_input: cx.new(|cx| InputState::new(window, cx)),
             close_requested: false,
         }
@@ -107,7 +111,7 @@ impl TerminalPanel {
         if keystroke.key == "enter" {
             let commit = self.preedit.lock().clone();
             if !commit.is_empty() {
-                self.bridge.write(self.slot, commit.as_bytes());
+                self.session_write(commit.as_bytes());
                 self.preedit.lock().clear();
                 cx.notify();
                 return;
@@ -121,9 +125,9 @@ impl TerminalPanel {
         }
         if let Some(ch) = &keystroke.key_char {
             if let Some(bytes) = self.offer_paste_if_needed(ch) {
-                self.bridge.write(self.slot, &bytes);
+                self.session_write(&bytes);
             } else if matches!(self.paste.lock().view, crate::vm::PasteConfirmView::Hidden) {
-                self.bridge.write(self.slot, ch.as_bytes());
+                self.session_write(ch.as_bytes());
             }
         }
     }
@@ -164,9 +168,21 @@ impl TerminalPanel {
         self.paste.lock().view.clone()
     }
 
+    pub fn set_write_hook(&mut self, hook: std::sync::Arc<dyn Fn(usize, &[u8]) + Send + Sync>) {
+        *self.write_hook.lock() = Some(hook);
+    }
+
+    fn session_write(&self, data: &[u8]) {
+        if let Some(hook) = self.write_hook.lock().as_ref() {
+            hook(self.slot, data);
+        } else {
+            self.session_write(data);
+        }
+    }
+
     pub fn confirm_paste(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(bytes) = self.paste.lock().confirm() {
-            self.bridge.write(self.slot, &bytes);
+            self.session_write(&bytes);
             cx.notify();
             true
         } else {
@@ -268,7 +284,7 @@ impl EntityInputHandler for TerminalPanel {
         }
         if let Some(stripped) = text.strip_prefix('\n').or_else(|| text.get(..text.len())) {
             if !stripped.is_empty() && new_selected_range.is_none() {
-                self.bridge.write(self.slot, stripped.as_bytes());
+                self.session_write(stripped.as_bytes());
                 self.preedit.lock().clear();
             }
         }
@@ -313,6 +329,15 @@ impl Render for TerminalPanel {
         let match_label = interaction.match_label();
         drop(interaction);
 
+        let sync_badge = self.sync_indicator_active.then(|| {
+            div()
+                .bg(rgb(0xb35c00))
+                .text_color(rgb(0xffffff))
+                .px_2()
+                .py_1()
+                .child("SYNC ON")
+        });
+
         div()
             .id(format!("term-{}", self.slot))
             .text_size(px(13.))
@@ -321,6 +346,7 @@ impl Render for TerminalPanel {
             .size_full()
             .flex()
             .flex_col()
+            .when_some(sync_badge, |el, badge| el.child(badge))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 this.handle_keystroke(&event.keystroke, cx);

@@ -17,8 +17,6 @@ rust-version = "1.85"
 license = "Apache-2.0"
 authors = ["WheelTerm Contributors"]
 repository = "https://github.com/samsong8610/wheelterm"
-homepage = "https://github.com/samsong8610/wheelterm"
-description = "WheelTerm — GPU-rendered Rust remote connection client (Wheel series)"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

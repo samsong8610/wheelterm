@@ -1,11 +1,13 @@
 //! Terminal emulator abstraction — isolates `alacritty_terminal` behind traits.
 
 mod alacritty_engine;
+mod ansi;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use alacritty_engine::AlacrittyTerminalEngine;
+pub use ansi::strip_ansi_escapes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
