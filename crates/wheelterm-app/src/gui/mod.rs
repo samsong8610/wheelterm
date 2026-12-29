@@ -54,18 +54,12 @@ use crate::vm::{
 
 pub use bridge::SessionBridge as Bridge;
 
-fn wheelterm_data_dir() -> std::path::PathBuf {
-    dirs::data_local_dir()
-        .or_else(dirs::data_dir)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("wheelterm")
-}
-
-pub fn run() {
+pub fn run(paths: &wheelterm_core::WheeltermPaths) -> anyhow::Result<()> {
     tracing::info!("entering gui::run");
+    let paths = paths.clone();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             tracing::info!("gpui application launched, calling gpui_kit::init");
             gpui_kit::init(cx);
 
@@ -85,9 +79,11 @@ pub fn run() {
             };
 
             tracing::info!("requesting main window open");
-            let open = gpui_kit::open_window(options, cx, |window, cx| {
+            let paths_for_state = paths.clone();
+            let paths_for_fatal = paths.clone();
+            let open = gpui_kit::open_window(options, cx, move |window, cx| {
                 tracing::info!("open_window build closure: constructing AppState");
-                cx.new(|cx| AppState::new(window, cx))
+                cx.new(|cx| AppState::new(window, cx, &paths_for_state))
             });
             cx.spawn(async move |cx| match open.await {
                 Ok((handle, _view)) => {
@@ -95,6 +91,11 @@ pub fn run() {
                 }
                 Err(err) => {
                     tracing::error!(error = %err, "failed to open main window; quitting application");
+                    crate::crash::report_fatal_startup_error(
+                        "Failed to open the main WheelTerm window.",
+                        &paths_for_fatal,
+                        Some(&err.to_string()),
+                    );
                     cx.update(|cx| cx.quit());
                 }
             })
@@ -102,6 +103,7 @@ pub fn run() {
             cx.activate(true);
             tracing::info!("application activated, event loop running");
         });
+    Ok(())
 }
 
 pub struct AppState {
@@ -137,14 +139,17 @@ pub struct AppState {
 }
 
 impl AppState {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        paths: &wheelterm_core::WheeltermPaths,
+    ) -> Self {
         tracing::info!("AppState::new begin");
-        let data_dir = wheelterm_data_dir();
-        tracing::info!(path = %data_dir.display(), "using wheelterm data directory");
-        if let Err(err) = std::fs::create_dir_all(&data_dir) {
+        tracing::info!(path = %paths.root.display(), "using wheelterm data directory");
+        if let Err(err) = std::fs::create_dir_all(&paths.root) {
             tracing::warn!(error = %err, "could not create data directory");
         }
-        let db_path = data_dir.join("profiles.db");
+        let db_path = paths.profiles_db_path();
         let profile_store = SqliteProfileStore::open(&db_path)
             .unwrap_or_else(|_| SqliteProfileStore::memory_stub());
         let secret_store = KeyringSecretStore::new("wheelterm");
@@ -173,7 +178,7 @@ impl AppState {
             .child(DockLayout::tabs(), None);
         area.update(cx, |dock, cx| dock.set_center(layout, window, cx));
 
-        let log_path = data_dir.join("logs").join("active-session.log");
+        let log_path = paths.default_session_log_path();
         let session_logger = Arc::new(SessionLoggerMiddleware::new(
             wheelterm_core::SessionLoggerOptions {
                 strip_ansi: true,
@@ -187,7 +192,7 @@ impl AppState {
             layout_restore = restored;
         }
 
-        let vault_path = data_dir.join("secrets.vault.json");
+        let vault_path = paths.vault_path();
         let vault_gate = VaultGateState::detect(&vault_path);
         let vault = match vault_gate.choice {
             LocalVaultChoice::KeyringOnly => None,

@@ -36,6 +36,8 @@ bytes = "1"
 gpui-kit = "1.2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+dirs = "6"
 
 wheelterm-core = { path = "crates/wheelterm-core" }
 wheelterm-terminal = { path = "crates/wheelterm-terminal" }

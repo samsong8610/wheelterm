@@ -213,10 +213,9 @@ impl SessionBridge {
 }
 
 fn make_policy(approved: Arc<std::sync::Mutex<HashSet<String>>>) -> KnownHostsPolicy {
-    let path = dirs::home_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join(".wheelterm")
-        .join("known_hosts");
+    let path = wheelterm_core::WheeltermPaths::resolve()
+        .map(|p| p.known_hosts_path())
+        .unwrap_or_else(|_| std::env::temp_dir().join("wheelterm").join("known_hosts"));
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

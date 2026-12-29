@@ -5,6 +5,10 @@
     windows_subsystem = "windows"
 )]
 
+mod cli;
+mod crash;
+mod doctor;
+mod logging;
 mod vm;
 
 #[cfg(feature = "gui")]
@@ -14,10 +18,16 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use tracing::info;
-use wheelterm_core::ProviderRegistry;
+use wheelterm_core::{purge_stale_logs, ProviderRegistry, WheeltermPaths};
 use wheelterm_transport_local::LocalShellProvider;
 use wheelterm_transport_serial::SerialProvider;
 use wheelterm_transport_ssh::SshProvider;
+
+use crate::cli::{parse_cli_from_env, print_version, resolve_log_level};
+use crate::crash::install_panic_hook;
+#[cfg(feature = "gui")]
+use crate::crash::{flush_logs, report_fatal_startup_error};
+use crate::logging::{console_logging_enabled, init_logging};
 
 fn build_registry() -> ProviderRegistry {
     let mut registry = ProviderRegistry::new();
@@ -33,14 +43,41 @@ fn build_registry() -> ProviderRegistry {
     registry
 }
 
-fn init_tracing() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
-}
-
 fn main() -> Result<()> {
-    init_tracing();
+    let cli = parse_cli_from_env();
+    if cli.show_version {
+        print_version();
+        return Ok(());
+    }
+
+    let paths = WheeltermPaths::resolve()?;
+    if cli.show_log_dir {
+        println!("{}", paths.logs_app_dir().display());
+        return Ok(());
+    }
+
+    install_panic_hook(paths.clone());
+
+    let level = resolve_log_level(&cli);
+    let console = console_logging_enabled(cli.console_log);
+    let _log_guard = init_logging(&paths, &level, console);
+
+    if paths.windows_readonly_exe_fallback {
+        tracing::warn!(
+            root = %paths.root.display(),
+            "executable directory is not writable; using LocalAppData fallback for WheelTerm data"
+        );
+    }
+
+    if cli.run_doctor {
+        println!("{}", doctor::run_doctor(&paths));
+        return Ok(());
+    }
+
+    if let Err(err) = purge_stale_logs(&paths) {
+        tracing::warn!(error = %err, "failed to purge stale log files");
+    }
+    let _ = std::fs::create_dir_all(paths.logs_sessions_dir());
 
     let registry = build_registry();
     let kinds: Vec<_> = registry.kinds().collect();
@@ -49,7 +86,15 @@ fn main() -> Result<()> {
     #[cfg(feature = "gui")]
     {
         info!("starting GUI on main thread (gpui application loop)");
-        gui::run();
+        if let Err(err) = gui::run(&paths) {
+            report_fatal_startup_error(
+                "WheelTerm could not start the graphical interface.",
+                &paths,
+                Some(&err.to_string()),
+            );
+            flush_logs();
+            std::process::exit(1);
+        }
         return Ok(());
     }
 
