@@ -16,6 +16,8 @@ pub enum CoreError {
     NotSupported(String),
     #[error("transport error: {0}")]
     Transport(String),
+    #[error("authentication error: {0}")]
+    Auth(String),
     #[error("unknown SSH host key (SHA256:{fingerprint_sha256}); user confirmation required")]
     UnknownSshHost { fingerprint_sha256: String },
     #[error("SSH host key changed for {host}:{port}; connection blocked")]
