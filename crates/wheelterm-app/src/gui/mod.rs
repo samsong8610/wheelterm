@@ -5,6 +5,7 @@ mod modals;
 mod profile_form;
 mod session_sidebar;
 mod terminal_view;
+mod transport_forms;
 mod tunnel_dock;
 
 use std::collections::HashMap;
@@ -22,6 +23,7 @@ use gpui_kit::{
 use modals::ModalLayer;
 use profile_form::{ProfileFormMode, ProfileFormPanel};
 use session_sidebar::{SessionSidebar, SidebarAction};
+use transport_forms::{TransportFormKind, TransportFormMode, TransportProfileFormPanel};
 use tunnel_dock::{TunnelDockPanel, TunnelPanelAction};
 use uuid::Uuid;
 use wheelterm_core::{Profile, ProfileId, TransportConfig};
@@ -29,9 +31,10 @@ use wheelterm_storage::{KeyringSecretStore, SqliteProfileStore};
 use wheelterm_terminal::TerminalEngine;
 
 use crate::vm::{
-    ConnectionFlowController, HostKeyConfirmController, HostKeyModal, MemorySecretStore,
-    ProfileEditorService, SessionIntent, SessionPlan, SessionTreeModel, SplitAxis, SshAuthMethod,
-    SshProfileDraft,
+    connect_and_open_terminal, local_shell_draft_from_profile, registry_with_transports,
+    serial_draft_from_profile, ConnectionFlowController, HostKeyConfirmController, HostKeyModal,
+    MemorySecretStore, ProfileEditorService, SessionIntent, SessionPlan, SessionTreeModel,
+    SplitAxis, SshAuthMethod, SshProfileDraft,
 };
 
 pub use bridge::SessionBridge as Bridge;
@@ -58,6 +61,7 @@ pub struct AppState {
     sidebar: Entity<SessionSidebar>,
     tunnel_panel: Entity<TunnelDockPanel>,
     profile_form: Option<Entity<ProfileFormPanel>>,
+    transport_form: Option<Entity<TransportProfileFormPanel>>,
     terminals: HashMap<usize, Entity<TerminalPanel>>,
     active_profile: Option<ProfileId>,
     status: String,
@@ -111,6 +115,7 @@ impl AppState {
             sidebar,
             tunnel_panel,
             profile_form: None,
+            transport_form: None,
             terminals: HashMap::new(),
             active_profile: None,
             status: String::from("Ready"),
@@ -217,8 +222,42 @@ impl AppState {
                 SidebarAction::NewProfile => {
                     self.show_profile_form(ProfileFormMode::Create, window, cx)
                 }
+                SidebarAction::NewSerialProfile => {
+                    self.show_transport_form(
+                        TransportFormMode::Create(TransportFormKind::Serial),
+                        window,
+                        cx,
+                    );
+                }
+                SidebarAction::NewLocalShellProfile => {
+                    self.show_transport_form(
+                        TransportFormMode::Create(TransportFormKind::LocalShell),
+                        window,
+                        cx,
+                    );
+                }
                 SidebarAction::EditProfile(id) => {
-                    self.show_profile_form(ProfileFormMode::Edit(id), window, cx);
+                    if let Some(profile) = self.profiles.get(&id) {
+                        match profile.transport {
+                            TransportConfig::Ssh(_) => {
+                                self.show_profile_form(ProfileFormMode::Edit(id), window, cx);
+                            }
+                            TransportConfig::Serial(_) => {
+                                self.show_transport_form(
+                                    TransportFormMode::Edit(id, TransportFormKind::Serial),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            TransportConfig::LocalShell(_) => {
+                                self.show_transport_form(
+                                    TransportFormMode::Edit(id, TransportFormKind::LocalShell),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
+                    }
                 }
                 SidebarAction::DeleteProfile(id) => {
                     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -277,11 +316,35 @@ impl AppState {
                     .block_on(self.profile_service.resolve_for_connect(&profile))
                     .unwrap_or(profile);
                 let title = resolved.name.clone();
-                self.open_terminal_tab(slot, title, window, cx);
-                if matches!(plan, SessionPlan::ConnectAndOpenTab { .. }) {
-                    self.bridge.connect_profile(resolved, profile_id, slot);
-                } else {
-                    self.bridge.open_shell(profile_id, slot);
+                self.open_terminal_tab(slot, title.clone(), window, cx);
+                match &resolved.transport {
+                    TransportConfig::Ssh(_) => {
+                        if matches!(plan, SessionPlan::ConnectAndOpenTab { .. }) {
+                            self.bridge.connect_profile(resolved, profile_id, slot);
+                        } else {
+                            self.bridge.open_shell(profile_id, slot);
+                        }
+                    }
+                    TransportConfig::Serial(_) | TransportConfig::LocalShell(_) => {
+                        if matches!(plan, SessionPlan::ConnectAndOpenTab { .. }) {
+                            let rt = tokio::runtime::Runtime::new().unwrap();
+                            let registry = registry_with_transports();
+                            match rt.block_on(connect_and_open_terminal(&registry, &resolved)) {
+                                Ok(_) => {
+                                    self.connection_flow
+                                        .dock
+                                        .register_connection(profile_id, Uuid::new_v4());
+                                    self.status = format!("Connected {title}");
+                                }
+                                Err(err) => {
+                                    self.status = format!("Connect failed: {err}");
+                                }
+                            }
+                        } else {
+                            self.status =
+                                "Multiplexed shells are only supported for SSH profiles".into();
+                        }
+                    }
                 }
             }
             SessionPlan::Error { message } => {
@@ -344,6 +407,90 @@ impl AppState {
             let layout = DockLayout::tabs().panel_view(panel_handle(form), cx);
             dock.set_center(layout, window, cx);
         });
+    }
+
+    fn show_transport_form(
+        &mut self,
+        mode: TransportFormMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let form = cx.new(|cx| TransportProfileFormPanel::new(mode, window, cx));
+        if let TransportFormMode::Edit(id, kind) = mode {
+            if let Some(profile) = self.profiles.get(&id) {
+                form.update(cx, |f, _| match kind {
+                    TransportFormKind::Serial => {
+                        if let Ok(draft) = serial_draft_from_profile(profile) {
+                            f.serial_draft = draft;
+                        }
+                    }
+                    TransportFormKind::LocalShell => {
+                        if let Ok(draft) = local_shell_draft_from_profile(profile) {
+                            f.local_draft = draft;
+                        }
+                    }
+                });
+            }
+        }
+        self.transport_form = Some(form.clone());
+        self.profile_form = None;
+        self.dock.update(cx, |dock, cx| {
+            let layout = DockLayout::tabs().panel_view(panel_handle(form), cx);
+            dock.set_center(layout, window, cx);
+        });
+    }
+
+    fn poll_transport_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form_ent) = self.transport_form.clone() else {
+            return;
+        };
+        let (save, cancel, mode, serial, local) = form_ent.update(cx, |f, cx| {
+            f.sync_from_inputs(cx);
+            (
+                f.save_requested,
+                f.cancel_requested,
+                f.mode,
+                f.serial_draft.clone(),
+                f.local_draft.clone(),
+            )
+        });
+        if cancel {
+            self.transport_form = None;
+            cx.notify();
+            return;
+        }
+        if save {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let existing = match mode {
+                TransportFormMode::Edit(id, _) => Some(id),
+                TransportFormMode::Create(_) => None,
+            };
+            let result = match mode {
+                TransportFormMode::Create(TransportFormKind::Serial)
+                | TransportFormMode::Edit(_, TransportFormKind::Serial) => {
+                    rt.block_on(self.profile_service.save_serial_profile(existing, &serial))
+                }
+                TransportFormMode::Create(TransportFormKind::LocalShell)
+                | TransportFormMode::Edit(_, TransportFormKind::LocalShell) => rt.block_on(
+                    self.profile_service
+                        .save_local_shell_profile(existing, &local),
+                ),
+            };
+            match result {
+                Ok(profile) => {
+                    self.profiles.insert(profile.id, profile);
+                    self.transport_form = None;
+                    self.reload_profiles(window, cx);
+                }
+                Err(err) => {
+                    form_ent.update(cx, |f, cx| {
+                        f.set_message(err.to_string(), cx);
+                        f.save_requested = false;
+                    });
+                }
+            }
+            cx.notify();
+        }
     }
 
     fn poll_profile_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -459,6 +606,7 @@ impl Render for AppState {
         }
         self.poll_sidebar(window, cx);
         self.poll_profile_form(window, cx);
+        self.poll_transport_form(window, cx);
         self.poll_tunnel_panel(cx);
         self.sync_paste_modal(cx);
         self.poll_modals(cx);
