@@ -1,7 +1,5 @@
 //! Local / Remote / Dynamic SOCKS5 tunnel management (russh + fast-socks5).
 
-use std::net::SocketAddr;
-use std::sync::Arc;
 use fast_socks5::{
     server::{transfer, Socks5ServerProtocol},
     ReplyError, Socks5Command,
@@ -9,6 +7,8 @@ use fast_socks5::{
 use parking_lot::RwLock;
 use russh::client::Handle;
 use russh::Channel;
+use std::net::SocketAddr;
+use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
 use tracing::{debug, info, warn};
 use wheelterm_core::{CoreResult, DynamicTunnel, LocalTunnel, RemoteTunnel, TunnelRule};
