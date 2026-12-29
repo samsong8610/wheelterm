@@ -9,6 +9,7 @@ mod cli;
 mod crash;
 mod doctor;
 mod logging;
+mod operability;
 mod vm;
 
 #[cfg(feature = "gui")]
@@ -28,6 +29,7 @@ use crate::crash::install_panic_hook;
 #[cfg(feature = "gui")]
 use crate::crash::{flush_logs, report_fatal_startup_error};
 use crate::logging::{console_logging_enabled, init_logging};
+use crate::operability::diagnostics::export_diagnostics_bundle;
 
 fn build_registry() -> ProviderRegistry {
     let mut registry = ProviderRegistry::new();
@@ -71,6 +73,12 @@ fn main() -> Result<()> {
 
     if cli.run_doctor {
         println!("{}", doctor::run_doctor(&paths));
+        return Ok(());
+    }
+
+    if cli.export_diagnostics {
+        let zip = export_diagnostics_bundle(&paths)?;
+        println!("{}", zip.display());
         return Ok(());
     }
 

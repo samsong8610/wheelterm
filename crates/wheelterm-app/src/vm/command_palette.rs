@@ -17,6 +17,14 @@ pub enum PaletteAction {
     StopSessionLog,
     LockScreen,
     ChangeVaultPassword,
+    OpenLogsFolder,
+    ExportDiagnosticsBundle,
+    ShowRuntimeHealth,
+    SetLogLevelError,
+    SetLogLevelWarn,
+    SetLogLevelInfo,
+    SetLogLevelDebug,
+    SetLogLevelTrace,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +115,46 @@ impl CommandPalette {
                 action: PaletteAction::ChangeVaultPassword,
                 label: "Change Vault Master Password",
                 keywords: "vault master password security reencrypt",
+            },
+            CommandEntry {
+                action: PaletteAction::OpenLogsFolder,
+                label: "Open Logs Folder",
+                keywords: "logs directory folder explorer files",
+            },
+            CommandEntry {
+                action: PaletteAction::ExportDiagnosticsBundle,
+                label: "Export Diagnostics Bundle",
+                keywords: "support zip diagnostics bundle export",
+            },
+            CommandEntry {
+                action: PaletteAction::ShowRuntimeHealth,
+                label: "Show Runtime Health",
+                keywords: "health status metrics runtime diagnostics",
+            },
+            CommandEntry {
+                action: PaletteAction::SetLogLevelError,
+                label: "Log Level: Error",
+                keywords: "logging tracing level error",
+            },
+            CommandEntry {
+                action: PaletteAction::SetLogLevelWarn,
+                label: "Log Level: Warn",
+                keywords: "logging tracing level warn warning",
+            },
+            CommandEntry {
+                action: PaletteAction::SetLogLevelInfo,
+                label: "Log Level: Info",
+                keywords: "logging tracing level info default",
+            },
+            CommandEntry {
+                action: PaletteAction::SetLogLevelDebug,
+                label: "Log Level: Debug",
+                keywords: "logging tracing level debug verbose",
+            },
+            CommandEntry {
+                action: PaletteAction::SetLogLevelTrace,
+                label: "Log Level: Trace",
+                keywords: "logging tracing level trace",
             },
         ];
         Self {
@@ -228,6 +276,15 @@ mod tests {
             .map(|(i, _)| palette.entries[i].action)
             .collect();
         assert!(actions.contains(&PaletteAction::ToggleSyncInput));
+    }
+
+    #[test]
+    fn operability_keywords_present() {
+        let palette = CommandPalette::with_defaults();
+        let labels: Vec<_> = palette.entries.iter().map(|e| e.label).collect();
+        assert!(labels.iter().any(|l| l.contains("Open Logs Folder")));
+        assert!(labels.iter().any(|l| l.contains("Export Diagnostics")));
+        assert!(labels.iter().any(|l| l.contains("Runtime Health")));
     }
 
     #[test]
