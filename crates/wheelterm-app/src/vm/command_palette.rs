@@ -16,6 +16,7 @@ pub enum PaletteAction {
     StartSessionLog,
     StopSessionLog,
     LockScreen,
+    ChangeVaultPassword,
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +102,11 @@ impl CommandPalette {
                 action: PaletteAction::LockScreen,
                 label: "Lock Screen",
                 keywords: "privacy vault idle",
+            },
+            CommandEntry {
+                action: PaletteAction::ChangeVaultPassword,
+                label: "Change Vault Master Password",
+                keywords: "vault master password security reencrypt",
             },
         ];
         Self {

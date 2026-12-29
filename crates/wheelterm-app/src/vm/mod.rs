@@ -20,6 +20,8 @@ mod terminal_interaction;
 mod transport_connect;
 mod transport_profiles;
 mod tunnel_panel;
+mod vault_gate;
+mod vault_password;
 
 pub use command_palette::{CommandPalette, PaletteAction};
 pub use command_sender::{CommandSenderService, PreparedSend, SendTarget};
@@ -31,7 +33,7 @@ pub use host_key_confirm::{
 pub use layout_restore::{
     LayoutRestoreController, PersistedWorkspace, ReconnectPolicy, WORKSPACE_SCHEMA_VERSION,
 };
-pub use lock_screen::{LockScreenConfig, LockScreenController};
+pub use lock_screen::{LockScreenConfig, LockScreenController, LockUnlockOutcome};
 pub use paste_confirm::{PasteConfirmController, PasteConfirmView};
 pub use profile_editor::{
     default_ssh_draft, MemorySecretStore, ProfileEditorService, SshAuthMethod, SshProfileDraft,
@@ -48,3 +50,8 @@ pub use transport_profiles::{
     SerialProfileDraft,
 };
 pub use tunnel_panel::{NewTunnelDraft, TunnelKindDraft, TunnelPanelModel};
+pub use vault_gate::{
+    change_vault_password_validated, create_vault_with_validated_password, LocalVaultChoice,
+    VaultGateState, VaultOperationError,
+};
+pub use vault_password::{validate_new_vault_password, VaultPasswordIssue, MIN_VAULT_PASSWORD_LEN};

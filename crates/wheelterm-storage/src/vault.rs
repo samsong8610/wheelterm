@@ -85,6 +85,10 @@ impl EncryptedVaultSecretStore {
         self.state.lock().map(|s| s.unlocked).unwrap_or(false)
     }
 
+    pub fn vault_file_exists(&self) -> bool {
+        self.path.exists()
+    }
+
     pub fn create_with_password(&self, master_password: &str) -> CoreResult<()> {
         let salt = random_bytes(16);
         let key = derive_key(master_password, &salt, &self.config)?;
