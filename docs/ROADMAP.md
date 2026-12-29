@@ -14,9 +14,23 @@ feature/*  ──PR──►  develop  ──发布 PR──►  master (tag vX.
 
 **本仓库初始化 PR 目标：`develop`（非 `master`）。**
 
+## 交付状态总览（截至 Phase 3 Batch 2）
+
+| 阶段 | 状态 | 说明 |
+|------|------|------|
+| Phase 0 — Spike | **已完成** | GPUI + SSH + 隧道 + 终端自绘 Spike 已合入 `develop` |
+| Phase 1 — MVP | **已完成** | SSH、隧道、终端、Dock、配置存储 MVP 可用 |
+| Phase 2 — 多传输 | **已完成** | Serial / Local Shell / SFTP / ssh2-config 导入 |
+| Phase 3 — 增强 | **进行中** | Batch 1 GUI 接线 + Batch 2 产品化与文档收尾 |
+| Phase 3 Batch 2 | **本批交付** | WSL2 构建文档、release workflow、命令面板/锁屏/同步输入、内存策略、ADR 0002 |
+
+**下一里程碑：** `develop` 真机 UAT 后按 [RELEASE-CHECKLIST.md](./RELEASE-CHECKLIST.md) 合并 `master` 打 `v1.0.0`。
+
 ## Phase 0 — Spike（技术预研）
 
 **目标：** 验证 GPUI Kit + SSH + 终端自绘 + 隧道 + 中文 IME 的可行性。
+
+**状态：已完成**
 
 | 工作项 | 说明 |
 |--------|------|
@@ -36,6 +50,8 @@ feature/*  ──PR──►  develop  ──发布 PR──►  master (tag vX.
 
 ## Phase 1 — MVP
 
+**状态：已完成**
+
 | 里程碑 | 交付 |
 |--------|------|
 | M1.1 | `SshConnection` 实装 + known_hosts + 认证（密码/密钥） |
@@ -48,6 +64,8 @@ feature/*  ──PR──►  develop  ──发布 PR──►  master (tag vX.
 
 ## Phase 2 — 多传输
 
+**状态：已完成**
+
 | 里程碑 | 交付 |
 |--------|------|
 | M2.1 | `SerialProvider` + tokio-serial；Hex/编码/换行转换 |
@@ -57,10 +75,15 @@ feature/*  ──PR──►  develop  ──发布 PR──►  master (tag vX.
 
 ## Phase 3 — 增强能力
 
-- 同步输入、命令面板、命令发送器
-- 会话日志、布局/会话恢复、锁屏
-- 可选插件（gpui-shell / WASM 扩展调研）
-- 性能与内存 profiling；回滚与离屏标签缓存策略产品化
+**状态：Batch 2 收尾中（功能已接线，待 UAT）**
+
+| 能力 | 状态 |
+|------|------|
+| 同步输入、命令面板、命令发送器 | 已合入（Batch 1/2 GUI 快捷键与组管理） |
+| 会话日志、布局/会话恢复、锁屏 | 已合入（锁屏 + 保险库联动） |
+| 插件架构 ADR | [0002-plugin-architecture.md](./adr/0002-plugin-architecture.md) |
+| 性能与内存 | 离屏标签缓存淘汰 + 回滚行数预算（`wheelterm-terminal` / `wheelterm-app`） |
+| 跨平台构建 | [BUILD-WSL2.md](./BUILD-WSL2.md) + `release-build.yml` |
 
 ## 版本号约定
 

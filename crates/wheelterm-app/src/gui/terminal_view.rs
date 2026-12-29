@@ -3,6 +3,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::vm::TabRenderMode;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelControl, PanelEvent};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
@@ -12,7 +13,10 @@ use gpui_kit::{
 };
 use parking_lot::Mutex;
 use wheelterm_core::MultilinePasteGuard;
-use wheelterm_terminal::{AlacrittyTerminalEngine, ScrollAction, TerminalEngine};
+use wheelterm_terminal::{
+    should_retain_snapshot, AlacrittyTerminalEngine, ScrollAction, ScrollbackMemoryBudget,
+    TerminalEngine, TerminalSnapshot,
+};
 
 use crate::gui::bridge::SessionBridge;
 use crate::vm::{PasteConfirmController, SearchMode, TerminalInteractionState};
@@ -29,6 +33,9 @@ pub struct TerminalPanel {
     write_hook: Mutex<Option<std::sync::Arc<dyn Fn(usize, &[u8]) + Send + Sync>>>,
     preedit: Mutex<String>,
     pub sync_indicator_active: bool,
+    render_mode: TabRenderMode,
+    render_budget: ScrollbackMemoryBudget,
+    grid_snapshot_cache: Mutex<Option<TerminalSnapshot>>,
     search_input: Entity<InputState>,
     pub close_requested: bool,
 }
@@ -53,8 +60,25 @@ impl TerminalPanel {
             write_hook: Mutex::new(None),
             preedit: Mutex::new(String::new()),
             sync_indicator_active: false,
+            render_mode: TabRenderMode::Active,
+            render_budget: ScrollbackMemoryBudget::default(),
+            grid_snapshot_cache: Mutex::new(None),
             search_input: cx.new(|cx| InputState::new(window, cx)),
             close_requested: false,
+        }
+    }
+
+    pub fn set_render_mode(&mut self, mode: TabRenderMode, scrollback_cap: usize) {
+        let was_active = matches!(self.render_mode, TabRenderMode::Active);
+        self.render_mode = mode;
+        if matches!(mode, TabRenderMode::Offscreen) {
+            self.grid_snapshot_cache.lock().take();
+            let mut engine = self.engine.lock();
+            engine.enforce_scrollback_cap(scrollback_cap);
+        } else if !was_active {
+            // Re-enable full scrollback window when tab becomes visible again.
+            let mut engine = self.engine.lock();
+            let _ = engine.enforce_scrollback_cap(self.render_budget.active_scrollback_lines);
         }
     }
 
@@ -64,6 +88,9 @@ impl TerminalPanel {
             let events = engine.write_bytes(bytes).ok();
             let bracketed = engine.bracketed_paste_enabled();
             self.paste.lock().set_bracketed_paste(bracketed);
+            if matches!(self.render_mode, TabRenderMode::Offscreen) {
+                engine.enforce_scrollback_cap(self.render_budget.inactive_scrollback_lines);
+            }
             let _ = events;
         }
         cx.notify();
@@ -312,17 +339,28 @@ impl EntityInputHandler for TerminalPanel {
 
 impl Render for TerminalPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let snapshot = self.engine.lock().snapshot();
         let interaction = self.interaction.lock();
         let mut lines = Vec::new();
-        let cols = snapshot.cols as usize;
-        for row in 0..snapshot.rows as usize {
-            let start = row * cols;
-            let text: String = snapshot.cells[start..start + cols]
-                .iter()
-                .map(|c| c.ch)
-                .collect();
-            lines.push(text.trim_end().to_string());
+        if matches!(self.render_mode, TabRenderMode::Offscreen) {
+            self.grid_snapshot_cache.lock().take();
+            lines.push("[inactive tab — grid cache released, outputs still buffered]".into());
+        } else {
+            let snapshot = self.engine.lock().snapshot();
+            let mut cache = self.grid_snapshot_cache.lock();
+            if should_retain_snapshot(&snapshot, &self.render_budget) {
+                *cache = Some(snapshot.clone());
+            } else {
+                cache.take();
+            }
+            let cols = snapshot.cols as usize;
+            for row in 0..snapshot.rows as usize {
+                let start = row * cols;
+                let text: String = snapshot.cells[start..start + cols]
+                    .iter()
+                    .map(|c| c.ch)
+                    .collect();
+                lines.push(text.trim_end().to_string());
+            }
         }
         let pre = self.preedit.lock().clone();
         let search_open = interaction.search_open;

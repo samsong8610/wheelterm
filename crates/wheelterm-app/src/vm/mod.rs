@@ -15,6 +15,7 @@ mod session_tree;
 mod sftp_panel;
 mod ssh_config_import;
 mod sync_input;
+mod tab_render_policy;
 mod terminal_interaction;
 mod transport_connect;
 mod transport_profiles;
@@ -39,6 +40,7 @@ pub use session_tree::{SessionTreeModel, SessionTreeNode};
 pub use sftp_panel::{SftpPanelModel, TransferDirection, TransferTask, TransferTaskState};
 pub use ssh_config_import::SshConfigImportModel;
 pub use sync_input::{SyncGroupId, SyncIndicator, SyncInputRegistry};
+pub use tab_render_policy::{TabRenderCoordinator, TabRenderMode};
 pub use terminal_interaction::{SearchMode, TerminalInteractionState};
 pub use transport_connect::{connect_and_open_terminal, registry_with_transports};
 pub use transport_profiles::{

@@ -2,12 +2,14 @@
 
 mod alacritty_engine;
 mod ansi;
+mod memory_policy;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use alacritty_engine::AlacrittyTerminalEngine;
 pub use ansi::strip_ansi_escapes;
+pub use memory_policy::{estimate_snapshot_bytes, should_retain_snapshot, ScrollbackMemoryBudget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -350,6 +352,19 @@ mod tests {
         assert!(events
             .iter()
             .any(|e| matches!(e, TerminalEvent::TitleChanged { title } if title == "vim")));
+    }
+
+    #[test]
+    fn alacritty_enforce_scrollback_cap() {
+        let mut engine = AlacrittyTerminalEngine::with_scrollback(40, 5, 20);
+        let mut buf = Vec::new();
+        for i in 0..30 {
+            buf.extend_from_slice(format!("row-{i}\r\n").as_bytes());
+        }
+        engine.write_bytes(&buf).unwrap();
+        assert!(engine.history_line_count() > 5);
+        engine.enforce_scrollback_cap(5);
+        assert!(engine.history_line_count() <= 5);
     }
 
     #[test]

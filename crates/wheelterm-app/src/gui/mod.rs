@@ -2,6 +2,7 @@
 
 mod bridge;
 mod command_palette_ui;
+mod lock_screen_ui;
 mod modals;
 mod profile_form;
 mod session_sidebar;
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use wheelterm_core::SessionLoggerMiddleware;
-use wheelterm_storage::EncryptedVaultSecretStore;
+use wheelterm_storage::{EncryptedVaultSecretStore, VaultConfig};
 
 use bridge::{SessionBridge, UiSessionEvent};
 use gpui_kit::component::dock::{
@@ -23,9 +24,10 @@ use gpui_kit::component::dock::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, rgb, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Window,
-    WindowOptions,
+    div, rgb, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Keystroke,
+    Window, WindowOptions,
 };
+use lock_screen_ui::LockScreenUi;
 use modals::ModalLayer;
 use profile_form::{ProfileFormMode, ProfileFormPanel};
 use session_sidebar::{SessionSidebar, SidebarAction};
@@ -41,7 +43,7 @@ use crate::vm::{
     serial_draft_from_profile, CommandPalette, ConnectionFlowController, HostKeyConfirmController,
     HostKeyModal, LayoutRestoreController, LockScreenConfig, LockScreenController, PaletteAction,
     ProfileEditorService, ReconnectPolicy, SessionIntent, SessionPlan, SessionTreeModel, SplitAxis,
-    SshAuthMethod, SshProfileDraft, SyncInputRegistry, TabId,
+    SshAuthMethod, SshProfileDraft, SyncInputRegistry, TabId, TabRenderCoordinator,
 };
 
 pub use bridge::SessionBridge as Bridge;
@@ -75,6 +77,8 @@ pub struct AppState {
     command_palette: CommandPalette,
     lock_screen: LockScreenController,
     vault: Option<EncryptedVaultSecretStore>,
+    lock_ui: Entity<LockScreenUi>,
+    tab_render: TabRenderCoordinator,
     layout_restore: LayoutRestoreController,
     session_logger: Arc<SessionLoggerMiddleware>,
     active_profile: Option<ProfileId>,
@@ -131,6 +135,16 @@ impl AppState {
             layout_restore = restored;
         }
 
+        let vault_path = data_dir.join("secrets.vault.json");
+        let vault = {
+            let store = EncryptedVaultSecretStore::new(&vault_path, VaultConfig::default());
+            if !vault_path.exists() {
+                let _ = store.create_with_password("wheelterm");
+            }
+            Some(store)
+        };
+        let lock_ui = cx.new(|cx| LockScreenUi::new(window, cx));
+
         let mut state = Self {
             focus: cx.focus_handle(),
             dock: area,
@@ -149,11 +163,13 @@ impl AppState {
             sync_input: Arc::new(Mutex::new(SyncInputRegistry::default())),
             command_palette: CommandPalette::with_defaults(),
             lock_screen: LockScreenController::new(LockScreenConfig::default()),
-            vault: None,
+            vault,
+            lock_ui,
+            tab_render: TabRenderCoordinator::default(),
             layout_restore,
             session_logger,
             active_profile: None,
-            status: String::from("Ready"),
+            status: String::from("Ready — default vault password is `wheelterm` until changed"),
             pending_host_connect: None,
         };
         if state
@@ -404,6 +420,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let sync_title = title.clone();
         let term = cx.new(|cx| TerminalPanel::new(title, slot, self.bridge.clone(), window, cx));
         let bridge = self.bridge.clone();
         let sync = self.sync_input.clone();
@@ -431,23 +448,14 @@ impl AppState {
                 bridge.write_slots(&slots, data);
             }));
         });
-        let tabs: Vec<TabId> = self.connection_flow.dock.tabs.keys().copied().collect();
-        if tabs.len() >= 2 {
-            let group = self
-                .sync_input
-                .lock()
-                .map(|mut s| s.create_group_for_tabs(&tabs))
-                .ok();
-            if let Some(g) = group {
-                let _ = self
-                    .sync_input
-                    .lock()
-                    .map(|mut s| s.set_sync_enabled(g, false));
-            }
-        }
+        self.sync_input.lock().ok().map(|mut s| {
+            s.add_tab_by_label(tab_id, &sync_title);
+            s.focus_tab(tab_id);
+        });
         self.terminals.insert(slot, term.clone());
-        self.sync_input.lock().ok().map(|mut s| s.focus_tab(tab_id));
+        self.tab_render.set_active_slot(Some(slot));
         self.refresh_sync_indicators(cx);
+        self.persist_workspace();
         self.dock.update(cx, |dock, cx| {
             let layout = DockLayout::tabs().panel_view(panel_handle(term), cx);
             dock.set_center(layout, window, cx);
@@ -720,7 +728,132 @@ impl AppState {
         use crate::vm::DockSessionRegistry;
         let current = std::mem::take(&mut self.connection_flow.dock.layout);
         self.connection_flow.dock.layout = DockSessionRegistry::split_active(axis, current);
+        self.persist_workspace();
         cx.notify();
+    }
+
+    fn focused_slot(&self) -> Option<usize> {
+        self.sync_input
+            .lock()
+            .ok()
+            .and_then(|s| s.focused_tab())
+            .and_then(|tab| self.tab_slots.get(&tab).copied())
+    }
+
+    fn apply_tab_render_policies(&mut self, cx: &mut Context<Self>) {
+        let active = self.focused_slot();
+        self.tab_render.set_active_slot(active);
+        for (&slot, term) in &self.terminals {
+            let cap = self.tab_render.scrollback_cap_for_slot(slot);
+            let mode = self.tab_render.mode_for_slot(slot);
+            term.update(cx, |panel, _| panel.set_render_mode(mode, cap));
+        }
+    }
+
+    fn handle_global_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lock_screen.is_locked() {
+            if keystroke.key == "enter" || keystroke.key == "escape" {
+                if keystroke.key == "enter" {
+                    self.attempt_unlock(window, cx);
+                }
+                return;
+            }
+            if keystroke.key == "backspace" {
+                return;
+            }
+            if let Some(ch) = &keystroke.key_char {
+                let typed = ch.clone();
+                self.lock_ui.update(cx, |ui, cx| {
+                    let current = ui.password_input.read(cx).value().to_string();
+                    ui.password_input.update(cx, |input, cx| {
+                        input.set_value(format!("{current}{typed}"), window, cx);
+                    });
+                });
+            }
+            return;
+        }
+
+        let palette_hotkey = keystroke.modifiers.shift
+            && keystroke.key.eq_ignore_ascii_case("p")
+            && (keystroke.modifiers.control || keystroke.modifiers.platform);
+        if palette_hotkey {
+            self.command_palette.toggle();
+            cx.notify();
+            return;
+        }
+
+        if !self.command_palette.open {
+            return;
+        }
+
+        if keystroke.key == "escape" {
+            self.command_palette.open = false;
+            self.command_palette.query.clear();
+            self.command_palette.selected = 0;
+            cx.notify();
+            return;
+        }
+        if keystroke.key == "up" || keystroke.key == "arrowup" {
+            self.command_palette.move_selection(-1);
+            cx.notify();
+            return;
+        }
+        if keystroke.key == "down" || keystroke.key == "arrowdown" {
+            self.command_palette.move_selection(1);
+            cx.notify();
+            return;
+        }
+        if keystroke.key == "enter" {
+            if let Some(action) = self.command_palette.selected_action() {
+                self.handle_palette_action(action, window, cx);
+            }
+            return;
+        }
+        if keystroke.key == "backspace" {
+            self.command_palette.query.pop();
+            self.command_palette.selected = 0;
+            cx.notify();
+            return;
+        }
+        if let Some(ch) = &keystroke.key_char {
+            if ch.chars().all(|c| !c.is_control()) {
+                self.command_palette.query.push_str(ch);
+                self.command_palette.selected = 0;
+                cx.notify();
+            }
+        }
+    }
+
+    fn attempt_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let password = self
+            .lock_ui
+            .update(cx, |ui, cx| ui.take_password(window, cx));
+        if password.is_empty() {
+            return;
+        }
+        let ok = self.lock_screen.try_unlock(&password, self.vault.as_ref());
+        if ok {
+            self.lock_ui.update(cx, |ui, _| ui.error_message.clear());
+            self.status = "Unlocked".into();
+        } else {
+            self.lock_ui.update(cx, |ui, _| {
+                ui.error_message = "主密码错误，请重试".into();
+            });
+        }
+        cx.notify();
+    }
+
+    fn poll_lock_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let submit = self.lock_ui.read(cx).submit_pending;
+        if submit {
+            self.lock_ui.update(cx, |ui, _| ui.submit_pending = false);
+            self.attempt_unlock(window, cx);
+        }
     }
 
     fn sync_paste_modal(&mut self, cx: &mut Context<Self>) {
@@ -772,10 +905,17 @@ impl Render for AppState {
         self.poll_tunnel_panel(cx);
         self.sync_paste_modal(cx);
         self.poll_modals(cx);
+        self.poll_lock_ui(window, cx);
+        self.apply_tab_render_policies(cx);
         self.lock_screen.touch_activity();
         if self.lock_screen.tick_idle(self.vault.as_ref()) {
             cx.notify();
         }
+
+        let lock_overlay = self.lock_screen.is_locked().then(|| {
+            self.lock_ui
+                .update(cx, |ui, cx| ui.render_overlay(window, cx))
+        });
 
         let host_modal = (!matches!(self.modals.host_key, HostKeyModal::None))
             .then(|| self.modals.render_host_key(cx))
@@ -787,6 +927,11 @@ impl Render for AppState {
             .size_full()
             .relative()
             .track_focus(&self.focus)
+            .on_key_down(
+                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    this.handle_global_keystroke(&event.keystroke, window, cx);
+                }),
+            )
             .child(self.dock.clone())
             .child(
                 div()
@@ -858,19 +1003,7 @@ impl Render for AppState {
                 command_palette_ui::render_command_palette(&self.command_palette),
                 |el, palette| el.child(palette),
             )
-            .when(self.lock_screen.is_locked(), |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .size_full()
-                        .bg(rgb(0x0a0a0a))
-                        .opacity(0.92)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child("WheelTerm locked — unlock from command palette (Lock Screen)"),
-                )
-            })
+            .when_some(lock_overlay, |el, overlay| el.child(overlay))
     }
 }
 
