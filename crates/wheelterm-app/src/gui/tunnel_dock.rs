@@ -1,0 +1,177 @@
+//! Tunnel management side panel wired to bridge commands.
+
+use gpui_kit::component::dock::{BasePanel, Panel, PanelControl, PanelEvent};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    div, px, rgb, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    Window,
+};
+use wheelterm_core::{ProfileId, TunnelRule};
+
+use crate::vm::{NewTunnelDraft, TunnelKindDraft, TunnelPanelModel};
+
+#[derive(Debug, Clone)]
+pub enum TunnelPanelAction {
+    Open(NewTunnelDraft),
+    Close(TunnelRule),
+    Refresh,
+}
+
+pub struct TunnelDockPanel {
+    focus: FocusHandle,
+    pub profile_id: Option<ProfileId>,
+    model: TunnelPanelModel,
+    bind_port: Entity<InputState>,
+    target_host: Entity<InputState>,
+    target_port: Entity<InputState>,
+    pub kind: TunnelKindDraft,
+    pub pending: Option<TunnelPanelAction>,
+}
+
+impl TunnelDockPanel {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            profile_id: None,
+            model: TunnelPanelModel::default(),
+            bind_port: cx.new(|cx| InputState::new(window, cx)),
+            target_host: cx.new(|cx| InputState::new(window, cx)),
+            target_port: cx.new(|cx| InputState::new(window, cx)),
+            kind: TunnelKindDraft::Local,
+            pending: None,
+        }
+    }
+
+    pub fn set_profile(&mut self, profile_id: ProfileId) {
+        self.profile_id = Some(profile_id);
+    }
+
+    pub fn sync_snapshots(&mut self, snapshots: &[wheelterm_core::TunnelSnapshot]) {
+        self.model.sync_from_snapshots(snapshots);
+    }
+
+    pub fn take_action(&mut self) -> Option<TunnelPanelAction> {
+        self.pending.take()
+    }
+}
+
+impl BasePanel for TunnelDockPanel {
+    fn panel_name(&self) -> &'static str {
+        "tunnels"
+    }
+}
+
+impl Panel for TunnelDockPanel {
+    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        "Tunnels"
+    }
+
+    fn zoom_control(&self, _: &App) -> Option<PanelControl> {
+        None
+    }
+}
+
+impl EventEmitter<PanelEvent> for TunnelDockPanel {}
+impl Focusable for TunnelDockPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for TunnelDockPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = self.model.rows.clone();
+        div()
+            .id("tunnel-panel")
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .size_full()
+            .bg(rgb(0x252526))
+            .text_size(px(12.))
+            .track_focus(&self.focus)
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(kind_pick(cx, TunnelKindDraft::Local, "-L"))
+                    .child(kind_pick(cx, TunnelKindDraft::Remote, "-R"))
+                    .child(kind_pick(cx, TunnelKindDraft::Dynamic, "-D")),
+            )
+            .child("Bind port (127.0.0.1)")
+            .child(Input::new(&self.bind_port))
+            .when(self.kind != TunnelKindDraft::Dynamic, |el| {
+                el.child("Target host")
+                    .child(Input::new(&self.target_host))
+                    .child("Target port")
+                    .child(Input::new(&self.target_port))
+            })
+            .child(
+                div()
+                    .id("add-tunnel")
+                    .cursor_pointer()
+                    .py(px(2.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let draft = NewTunnelDraft {
+                            kind: this.kind,
+                            bind_port: this.bind_port.read(cx).value().parse().unwrap_or(0),
+                            target_host: this.target_host.read(cx).value().to_string(),
+                            target_port: this.target_port.read(cx).value().parse().unwrap_or(0),
+                        };
+                        this.pending = Some(TunnelPanelAction::Open(draft));
+                        cx.notify();
+                    }))
+                    .child("Add tunnel"),
+            )
+            .child(
+                div()
+                    .id("refresh-tunnels")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending = Some(TunnelPanelAction::Refresh);
+                        cx.notify();
+                    }))
+                    .child("Refresh stats"),
+            )
+            .children(rows.into_iter().map(|row| {
+                let rule = row.rule.clone();
+                let summary = TunnelPanelModel::rule_summary(&row.rule);
+                let label = TunnelPanelModel::rule_kind_label(&row.rule);
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(format!(
+                        "{label} {summary} | conn={} ↑{} ↓{}",
+                        row.connections, row.bytes_sent, row.bytes_received
+                    ))
+                    .child(
+                        div()
+                            .id("close-tunnel")
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pending = Some(TunnelPanelAction::Close(rule.clone()));
+                                cx.notify();
+                            }))
+                            .child("Close"),
+                    )
+            }))
+    }
+}
+
+fn kind_pick(
+    cx: &mut Context<TunnelDockPanel>,
+    kind: TunnelKindDraft,
+    label: &'static str,
+) -> impl IntoElement {
+    div()
+        .id(label)
+        .cursor_pointer()
+        .px_1()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.kind = kind;
+            cx.notify();
+        }))
+        .child(label)
+}

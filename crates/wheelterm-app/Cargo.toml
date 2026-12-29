@@ -15,17 +15,23 @@ path = "src/main.rs"
 [features]
 default = []
 # Phase 0: enable gpui-kit spike (requires GPU stack; not used in headless CI).
-gui = ["dep:gpui-kit", "dep:wheelterm-terminal", "dep:parking_lot", "dep:crossbeam-channel"]
+gui = ["dep:gpui-kit", "dep:parking_lot", "dep:crossbeam-channel", "dep:dirs"]
 
 [dependencies]
 wheelterm-core.workspace = true
+wheelterm-storage.workspace = true
 wheelterm-transport-ssh.workspace = true
 wheelterm-transport-serial.workspace = true
-wheelterm-terminal = { workspace = true, optional = true }
+wheelterm-terminal = { workspace = true }
 gpui-kit = { workspace = true, optional = true }
 parking_lot = { workspace = true, optional = true }
 crossbeam-channel = { version = "0.5", optional = true }
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 anyhow.workspace = true
+dirs = { version = "6", optional = true }
