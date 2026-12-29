@@ -14,4 +14,6 @@ pub enum CoreError {
     Session(String),
     #[error("operation not supported: {0}")]
     NotSupported(String),
+    #[error("transport error: {0}")]
+    Transport(String),
 }

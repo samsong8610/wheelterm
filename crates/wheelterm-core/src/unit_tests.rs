@@ -54,8 +54,7 @@ mod tests {
                     target_host: "localhost".into(),
                     target_port: 80,
                 })],
-                strict_host_key_checking: true,
-                agent_forwarding: false,
+                ..Default::default()
             }),
         );
         let json = serde_json::to_string(&profile).expect("serialize");

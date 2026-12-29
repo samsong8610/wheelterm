@@ -2,19 +2,28 @@
 
 mod config_import;
 mod connection;
+mod handler;
+pub mod host_key;
 mod session;
 mod tunnel;
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
+use dashmap::DashMap;
 use thiserror::Error;
 
 use wheelterm_core::{
     ConnectionProvider, CoreError, CoreResult, Profile, SessionHandle, TerminalSession,
-    TransportKind,
+    TransportKind, TunnelCapable, TunnelRule,
 };
 
 pub use config_import::SshConfigImporter;
-pub use connection::SshConnection;
+pub use connection::{SshConnection, SshShellSession};
+pub use host_key::{
+    fingerprint_sha256, HostKeyVerifier, KnownHostsPolicy, StrictHostKeyVerifier,
+    TrustUnknownHostVerifier,
+};
 pub use session::SshTerminalSession;
 pub use tunnel::TunnelManager;
 
@@ -24,17 +33,45 @@ pub enum SshTransportError {
     NotImplemented(String),
 }
 
-pub struct SshProvider;
+#[derive(Clone, Default)]
+pub struct SshProvider {
+    inner: Arc<SshProviderInner>,
+}
 
-impl Default for SshProvider {
+struct SshProviderInner {
+    connections: DashMap<uuid::Uuid, Arc<SshConnection>>,
+    verifier: Arc<dyn HostKeyVerifier>,
+}
+
+impl Default for SshProviderInner {
     fn default() -> Self {
-        Self::new()
+        Self {
+            connections: DashMap::new(),
+            verifier: Arc::new(StrictHostKeyVerifier),
+        }
     }
 }
 
 impl SshProvider {
     pub fn new() -> Self {
-        Self
+        Self::with_verifier(Arc::new(StrictHostKeyVerifier))
+    }
+
+    pub fn with_verifier(verifier: Arc<dyn HostKeyVerifier>) -> Self {
+        Self {
+            inner: Arc::new(SshProviderInner {
+                connections: DashMap::new(),
+                verifier,
+            }),
+        }
+    }
+
+    pub fn with_trust_unknown_hosts() -> Self {
+        Self::with_verifier(Arc::new(TrustUnknownHostVerifier))
+    }
+
+    fn policy(&self) -> KnownHostsPolicy {
+        KnownHostsPolicy::with_default_path(self.inner.verifier.clone())
     }
 }
 
@@ -49,15 +86,42 @@ impl ConnectionProvider for SshProvider {
     }
 
     async fn connect(&self, profile: &Profile) -> CoreResult<SessionHandle> {
-        let _conn = SshConnection::from_profile(profile)?;
-        Ok(SessionHandle {
+        SshProvider::validate_profile(profile)?;
+        let conn = SshConnection::connect(profile, self.policy()).await?;
+        let handle = SessionHandle {
             id: uuid::Uuid::new_v4(),
             profile_id: profile.id,
-        })
+        };
+        self.inner.connections.insert(handle.id, Arc::new(conn));
+        Ok(handle)
     }
 
     async fn open_terminal(&self, session: &SessionHandle) -> CoreResult<Box<dyn TerminalSession>> {
-        Ok(Box::new(SshTerminalSession::stub(session.clone())))
+        let conn = self
+            .inner
+            .connections
+            .get(&session.id)
+            .ok_or_else(|| CoreError::Transport("unknown SSH session handle".into()))?;
+        let shell = conn.open_shell(80, 24).await?;
+        Ok(Box::new(SshTerminalSession::new(session.clone(), shell)))
+    }
+}
+
+#[async_trait]
+impl TunnelCapable for SshProvider {
+    async fn open_tunnel(&self, session: &SessionHandle, rule: TunnelRule) -> CoreResult<()> {
+        let conn = self
+            .inner
+            .connections
+            .get(&session.id)
+            .ok_or_else(|| CoreError::Transport("unknown SSH session".into()))?;
+        let mut mgr = TunnelManager::new(conn.handle.clone(), conn.remote_whitelist.clone());
+        mgr.plan(std::slice::from_ref(&rule))?;
+        mgr.start_all().await
+    }
+
+    async fn close_tunnel(&self, _: &SessionHandle, _: &TunnelRule) -> CoreResult<()> {
+        Ok(())
     }
 }
 
@@ -71,6 +135,10 @@ impl SshProvider {
             ))),
         }
     }
+
+    pub fn connection(&self, id: uuid::Uuid) -> Option<Arc<SshConnection>> {
+        self.inner.connections.get(&id).map(|e| e.clone())
+    }
 }
 
 #[cfg(test)]
@@ -79,7 +147,7 @@ mod tests {
     use wheelterm_core::{Profile, SshTransportConfig, TransportConfig};
 
     #[tokio::test]
-    async fn ssh_provider_connect_stub() {
+    async fn ssh_provider_validate_profile() {
         let provider = SshProvider::new();
         assert_eq!(provider.kind(), TransportKind::Ssh);
         let profile = Profile::new(
@@ -92,9 +160,8 @@ mod tests {
             }),
         );
         SshProvider::validate_profile(&profile).unwrap();
-        let handle = provider.connect(&profile).await.unwrap();
-        assert_eq!(handle.profile_id, profile.id);
-        let term = provider.open_terminal(&handle).await.unwrap();
-        assert_eq!(term.handle().id, handle.id);
     }
 }
+
+#[cfg(test)]
+mod integration;
