@@ -25,12 +25,17 @@ pub struct SshTransportConfig {
     pub host: String,
     pub port: u16,
     pub username: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// Reference id in a secret store / OS keyring — never written to SQLite as plaintext.
+    #[serde(default)]
+    pub password_secret_ref: Option<String>,
     #[serde(default)]
     pub private_key_path: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_key_passphrase: Option<String>,
+    #[serde(default)]
+    pub private_key_passphrase_secret_ref: Option<String>,
     #[serde(default)]
     pub tunnels: Vec<TunnelRule>,
     #[serde(default = "default_true")]
@@ -53,8 +58,10 @@ impl Default for SshTransportConfig {
             port: 22,
             username: String::new(),
             password: None,
+            password_secret_ref: None,
             private_key_path: None,
             private_key_passphrase: None,
+            private_key_passphrase_secret_ref: None,
             tunnels: Vec::new(),
             strict_host_key_checking: true,
             agent_forwarding: false,
