@@ -2,6 +2,7 @@
 
 mod capabilities;
 mod error;
+pub mod middleware;
 mod profile;
 mod provider;
 mod registry;
@@ -11,6 +12,9 @@ mod tunnel;
 
 pub use capabilities::{FileTransferCapable, TunnelCapable};
 pub use error::{CoreError, CoreResult};
+pub use middleware::{
+    MultilinePasteGuard, OscFilterMiddleware, PasteContext, PasteIntercept, PasteMiddleware,
+};
 pub use profile::{BehaviorOnSessionEnd, Profile, ProfileGroup, ProfileId, TransportKind};
 pub use provider::ConnectionProvider;
 pub use registry::ProviderRegistry;

@@ -1,17 +1,21 @@
 use std::sync::Arc;
 
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::{self, Config, Term};
 use alacritty_terminal::vte::ansi::{self, Color, CursorStyle, NamedColor};
 use parking_lot::Mutex as ParkingMutex;
+use regex::Regex;
 
 use crate::{
     CellAttributes, CellSnapshot, ClipboardPolicy, CursorInfo, CursorShape, DamageRegion, RgbColor,
-    TerminalEngine, TerminalError, TerminalEvent, TerminalResult, TerminalSize, TerminalSnapshot,
+    ScrollAction, TerminalEngine, TerminalError, TerminalEvent, TerminalResult, TerminalSize,
+    TerminalSnapshot, TextMatch,
 };
 
 #[derive(Clone, Default)]
@@ -128,11 +132,17 @@ pub struct AlacrittyTerminalEngine {
     proxy: EventProxy,
     policy: ClipboardPolicy,
     size: TerminalSize,
+    scrollback_limit: usize,
 }
 
 impl AlacrittyTerminalEngine {
     pub fn new(cols: u16, rows: u16) -> Self {
+        Self::with_scrollback(cols, rows, 10_000)
+    }
+
+    pub fn with_scrollback(cols: u16, rows: u16, scrollback_lines: usize) -> Self {
         let config = Config {
+            scrolling_history: scrollback_lines,
             osc52: term::Osc52::OnlyCopy,
             ..Default::default()
         };
@@ -145,7 +155,156 @@ impl AlacrittyTerminalEngine {
             proxy,
             policy: ClipboardPolicy::default(),
             size,
+            scrollback_limit: scrollback_lines,
         }
+    }
+
+    pub fn scrollback_limit(&self) -> usize {
+        self.scrollback_limit
+    }
+
+    pub fn history_line_count(&self) -> usize {
+        self.term.history_size()
+    }
+
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    pub fn scroll_display(&mut self, action: ScrollAction) {
+        let scroll = match action {
+            ScrollAction::Lines(n) => Scroll::Delta(n),
+            ScrollAction::PageUp => Scroll::PageUp,
+            ScrollAction::PageDown => Scroll::PageDown,
+        };
+        self.term.scroll_display(scroll);
+    }
+
+    /// History lines oldest-first (only the scrollback region, not including the live screen).
+    pub fn scrollback_lines(&self) -> Vec<String> {
+        let screen = self.term.screen_lines();
+        let history = self.term.total_lines().saturating_sub(screen);
+        let mut lines = Vec::with_capacity(history);
+        for offset in 0..history {
+            let line = Line(-(history as i32) + offset as i32);
+            lines.push(self.line_text(line));
+        }
+        lines
+    }
+
+    /// Read a visible/history row by index from the top of the viewport (accounts for `display_offset`).
+    pub fn viewport_line(&self, row: usize) -> Option<String> {
+        if row >= self.term.screen_lines() {
+            return None;
+        }
+        let line = Line(-(self.display_offset() as i32) + row as i32);
+        Some(self.line_text(line))
+    }
+
+    pub fn bracketed_paste_enabled(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        self.term.selection_to_string()
+    }
+
+    pub fn set_selection_simple(
+        &mut self,
+        start_row: i32,
+        start_col: u16,
+        end_row: i32,
+        end_col: u16,
+    ) {
+        let start = Point::new(
+            Line(start_row - self.display_offset() as i32),
+            Column(start_col as usize),
+        );
+        let end = Point::new(
+            Line(end_row - self.display_offset() as i32),
+            Column(end_col as usize),
+        );
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(end, Side::Right);
+        self.term.selection = Some(selection);
+    }
+
+    pub fn search_literal(&self, needle: &str) -> Vec<TextMatch> {
+        let mut matches = Vec::new();
+        if needle.is_empty() {
+            return matches;
+        }
+        let cols = self.term.columns();
+        let mut line = self.term.topmost_line();
+        let bottom = self.term.bottommost_line();
+        while line <= bottom {
+            let text = self.line_text(line);
+            for (byte_idx, _) in text.match_indices(needle) {
+                let col = text[..byte_idx].chars().count();
+                if col < cols {
+                    matches.push(TextMatch {
+                        line: self.line_to_viewport_row(line),
+                        column: col,
+                    });
+                }
+            }
+            line += 1;
+        }
+        matches
+    }
+
+    pub fn search_regex(&self, pattern: &str) -> TerminalResult<Vec<TextMatch>> {
+        Regex::new(pattern).map_err(|e| TerminalError::Engine(format!("invalid regex: {e}")))?;
+        let mut regex = RegexSearch::new(pattern)
+            .map_err(|e| TerminalError::Engine(format!("regex dfa: {e:?}")))?;
+        let mut matches = Vec::new();
+        let mut search_from = Point::new(self.term.topmost_line(), Column(0));
+        let bottom = self.term.bottommost_line();
+        for _ in 0..4096 {
+            let Some(range) =
+                self.term
+                    .search_next(&mut regex, search_from, Direction::Right, Side::Left, None)
+            else {
+                break;
+            };
+            let start = *range.start();
+            matches.push(TextMatch {
+                line: self.point_to_viewport_row(start),
+                column: start.column.0,
+            });
+            if start.line >= bottom && start.column >= self.term.last_column() {
+                break;
+            }
+            search_from = if start.column < self.term.last_column() {
+                Point::new(start.line, Column(start.column.0 + 1))
+            } else {
+                Point::new(start.line + 1, Column(0))
+            };
+        }
+        Ok(matches)
+    }
+
+    fn line_text(&self, line: Line) -> String {
+        let cols = self.term.columns();
+        let mut out = String::new();
+        let row = &self.term.grid()[line];
+        for col in 0..cols {
+            let cell = &row[Column(col)];
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            out.push(cell.c);
+        }
+        out.trim_end().to_string()
+    }
+
+    fn line_to_viewport_row(&self, line: Line) -> usize {
+        let viewport_top = -(self.display_offset() as i32);
+        (line.0 - viewport_top).max(0) as usize
+    }
+
+    fn point_to_viewport_row(&self, point: Point) -> usize {
+        self.line_to_viewport_row(point.line)
     }
 
     fn drain_proxy_events(&self) -> Vec<TerminalEvent> {
@@ -159,10 +318,9 @@ impl AlacrittyTerminalEngine {
                         out.push(TerminalEvent::ClipboardWrite { text });
                     }
                 }
-                Event::ClipboardLoad(_, _) if !self.policy.allow_osc52_read => {
+                Event::ClipboardLoad(_, _) => {
                     out.push(TerminalEvent::ClipboardReadRequest);
                 }
-                Event::ClipboardLoad(_, _) => out.push(TerminalEvent::ClipboardReadRequest),
                 Event::PtyWrite(data) => out.push(TerminalEvent::PtyWrite {
                     data: data.into_bytes(),
                 }),

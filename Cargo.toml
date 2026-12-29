@@ -43,3 +43,11 @@ wheelterm-terminal = { path = "crates/wheelterm-terminal" }
 wheelterm-transport-ssh = { path = "crates/wheelterm-transport-ssh" }
 wheelterm-transport-serial = { path = "crates/wheelterm-transport-serial" }
 wheelterm-storage = { path = "crates/wheelterm-storage" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+keyring = "3"
+argon2 = "0.5"
+chacha20poly1305 = { version = "0.10", features = ["std"] }
+zeroize = { version = "1", features = ["derive"] }
+rand = "0.9"
+base64 = "0.22"
+regex = "1"

@@ -9,11 +9,12 @@ repository.workspace = true
 description = "WheelTerm domain models, traits, and provider registry"
 
 [dependencies]
+wheelterm-terminal.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 async-trait.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }

@@ -1,5 +1,6 @@
 //! Profile and secret persistence (rusqlite + keyring + encrypted vault).
 
+mod keyring_store;
 mod sqlite;
 mod vault;
 
@@ -7,8 +8,9 @@ use async_trait::async_trait;
 
 use wheelterm_core::{CoreResult, Profile, ProfileGroup, ProfileId};
 
-pub use sqlite::SqliteProfileStore;
-pub use vault::{EncryptedVault, VaultConfig};
+pub use keyring_store::KeyringSecretStore;
+pub use sqlite::{sanitize_transport_for_storage, SqliteProfileStore};
+pub use vault::{EncryptedVault, EncryptedVaultSecretStore, VaultConfig};
 
 #[async_trait]
 pub trait ProfileStore: Send + Sync {

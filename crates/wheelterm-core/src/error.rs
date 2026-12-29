@@ -20,4 +20,10 @@ pub enum CoreError {
     UnknownSshHost { fingerprint_sha256: String },
     #[error("SSH host key changed for {host}:{port}; connection blocked")]
     SshHostKeyChanged { host: String, port: u16 },
+    #[error("storage error: {0}")]
+    Storage(String),
+    #[error("vault is locked")]
+    VaultLocked,
+    #[error("invalid vault passphrase")]
+    InvalidVaultPassphrase,
 }

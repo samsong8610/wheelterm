@@ -124,6 +124,37 @@ pub enum TerminalError {
 
 pub type TerminalResult<T> = Result<T, TerminalError>;
 
+/// Match coordinates in terminal grid space (0-based column; line is viewport-relative from top).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextMatch {
+    pub line: usize,
+    pub column: usize,
+}
+
+/// Scroll the visible region through scrollback history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollAction {
+    Lines(i32),
+    PageUp,
+    PageDown,
+}
+
+pub const BRACKETED_PASTE_START: &[u8] = b"\x1b[200~";
+pub const BRACKETED_PASTE_END: &[u8] = b"\x1b[201~";
+
+/// Wrap paste payload with bracketed-paste ANSI sequences when the terminal requested it.
+pub fn wrap_bracketed_paste(text: &[u8], bracketed_paste_enabled: bool) -> Vec<u8> {
+    if !bracketed_paste_enabled {
+        return text.to_vec();
+    }
+    let mut out =
+        Vec::with_capacity(text.len() + BRACKETED_PASTE_START.len() + BRACKETED_PASTE_END.len());
+    out.extend_from_slice(BRACKETED_PASTE_START);
+    out.extend_from_slice(text);
+    out.extend_from_slice(BRACKETED_PASTE_END);
+    out
+}
+
 /// Backend-agnostic terminal engine (Alacritty, mocks, etc.).
 pub trait TerminalEngine: Send {
     fn size(&self) -> TerminalSize;
@@ -262,6 +293,61 @@ mod tests {
         assert_eq!(snap.cols, 80);
         assert_eq!(snap.rows, 24);
         assert_eq!(snap.cells[0].ch, 'h');
+    }
+
+    #[test]
+    fn alacritty_scrollback_and_display_offset() {
+        let mut engine = AlacrittyTerminalEngine::with_scrollback(40, 5, 20);
+        assert_eq!(engine.scrollback_limit(), 20);
+        let mut buf = Vec::new();
+        for i in 0..10 {
+            buf.extend_from_slice(format!("row-{i}\r\n").as_bytes());
+        }
+        engine.write_bytes(&buf).unwrap();
+        assert!(engine.history_line_count() >= 4);
+        assert_eq!(engine.scrollback_lines().len(), engine.history_line_count());
+        engine.scroll_display(ScrollAction::Lines(2));
+        assert_eq!(engine.display_offset(), 2);
+        assert!(engine.viewport_line(0).unwrap().starts_with("row-"));
+    }
+
+    #[test]
+    fn alacritty_search_literal_and_regex() {
+        let mut engine = AlacrittyTerminalEngine::new(40, 5);
+        engine.write_bytes(b"find foo and food\r\nbar\r\n").unwrap();
+        let literal = engine.search_literal("foo");
+        assert!(!literal.is_empty());
+        assert!(literal.iter().any(|m| m.column == 5));
+        let regex = engine.search_regex(r"foo\w*").unwrap();
+        assert!(!regex.is_empty());
+    }
+
+    #[test]
+    fn alacritty_selection_text() {
+        let mut engine = AlacrittyTerminalEngine::new(20, 3);
+        engine.write_bytes(b"hello world\r\n").unwrap();
+        engine.set_selection_simple(0, 0, 0, 4);
+        assert_eq!(engine.selection_text().as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn alacritty_bracketed_paste_mode_and_wrap() {
+        let mut engine = AlacrittyTerminalEngine::new(20, 3);
+        assert!(!engine.bracketed_paste_enabled());
+        engine.write_bytes(b"\x1b[?2004h").unwrap();
+        assert!(engine.bracketed_paste_enabled());
+        let wrapped = wrap_bracketed_paste(b"paste", true);
+        assert_eq!(wrapped, b"\x1b[200~paste\x1b[201~");
+    }
+
+    #[test]
+    fn alacritty_title_and_bell_events() {
+        let mut engine = AlacrittyTerminalEngine::new(20, 3);
+        let events = engine.write_bytes(b"\x1b]0;vim\x07\x07").unwrap();
+        assert!(events.iter().any(|e| matches!(e, TerminalEvent::Bell)));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, TerminalEvent::TitleChanged { title } if title == "vim")));
     }
 
     #[test]
