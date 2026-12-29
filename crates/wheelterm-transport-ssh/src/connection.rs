@@ -38,10 +38,11 @@ async fn connect_ssh_agent() -> Result<DynAgentClient, CoreError> {
     #[cfg(windows)]
     {
         const OPENSSH_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
-        let pipe_err = AgentClient::connect_named_pipe(OPENSSH_PIPE).await;
-        if let Ok(client) = pipe_err {
+        let pipe_result = AgentClient::connect_named_pipe(OPENSSH_PIPE).await;
+        if let Ok(client) = pipe_result {
             return Ok(client.dynamic());
         }
+        let pipe_err = pipe_result.unwrap_err();
         match AgentClient::connect_pageant().await {
             Ok(client) => Ok(client.dynamic()),
             Err(pageant_err) => Err(CoreError::Auth(format!(
