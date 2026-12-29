@@ -1,47 +1,109 @@
-//! Terminal grid rendering + IME (`EntityInputHandler`).
+//! Terminal grid rendering, scrollback, search bar, selection copy, paste guard.
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::component::dock::{BasePanel, Panel, PanelControl, PanelEvent};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, rgb, App, Bounds, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    Keystroke, Pixels, Point, UTF16Selection, Window,
+    div, px, rgb, App, Bounds, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, Keystroke, Pixels, Point, UTF16Selection, Window,
 };
 use parking_lot::Mutex;
-use wheelterm_terminal::{AlacrittyTerminalEngine, TerminalEngine};
+use wheelterm_core::MultilinePasteGuard;
+use wheelterm_terminal::{AlacrittyTerminalEngine, ScrollAction, TerminalEngine};
 
 use crate::gui::bridge::SessionBridge;
+use crate::vm::{PasteConfirmController, SearchMode, TerminalInteractionState};
 
 pub struct TerminalPanel {
-    name: &'static str,
-    slot: usize,
+    name: String,
+    pub slot: usize,
     focus: FocusHandle,
     bridge: Arc<SessionBridge>,
     engine: Mutex<AlacrittyTerminalEngine>,
+    interaction: Mutex<TerminalInteractionState>,
+    paste: Mutex<PasteConfirmController>,
+    paste_guard: MultilinePasteGuard,
     preedit: Mutex<String>,
+    search_input: Entity<InputState>,
+    pub close_requested: bool,
 }
 
 impl TerminalPanel {
     pub fn new(
-        name: &'static str,
+        name: impl Into<String>,
+        slot: usize,
         bridge: Arc<SessionBridge>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let slot = if name.contains('a') { 0 } else { 1 };
         Self {
-            name,
+            name: name.into(),
             slot,
             focus: cx.focus_handle(),
             bridge,
-            engine: Mutex::new(AlacrittyTerminalEngine::new(80, 24)),
+            engine: Mutex::new(AlacrittyTerminalEngine::with_scrollback(80, 24, 5000)),
+            interaction: Mutex::new(TerminalInteractionState::default()),
+            paste: Mutex::new(PasteConfirmController::default()),
+            paste_guard: MultilinePasteGuard::default(),
             preedit: Mutex::new(String::new()),
+            search_input: cx.new(|cx| InputState::new(window, cx)),
+            close_requested: false,
+        }
+    }
+
+    pub fn apply_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        {
+            let mut engine = self.engine.lock();
+            let events = engine.write_bytes(bytes).ok();
+            let bracketed = engine.bracketed_paste_enabled();
+            self.paste.lock().set_bracketed_paste(bracketed);
+            let _ = events;
+        }
+        cx.notify();
+    }
+
+    pub fn sync_scroll_from_state(&mut self) {
+        let mut engine = self.engine.lock();
+        let offset = self.interaction.lock().display_scroll_lines;
+        if offset > 0 {
+            engine.scroll_display(ScrollAction::Lines(offset));
         }
     }
 
     fn handle_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        if keystroke.key == "escape" {
+            let mut interaction = self.interaction.lock();
+            if interaction.search_open {
+                interaction.toggle_search();
+                cx.notify();
+                return;
+            }
+        }
+        if keystroke.key == "f" && keystroke.modifiers.control {
+            self.interaction.lock().toggle_search();
+            cx.notify();
+            return;
+        }
+        let mut interaction = self.interaction.lock();
+        if interaction.search_open {
+            if keystroke.key == "enter" {
+                let query = self.search_input.read(cx).value().to_string();
+                interaction.set_query(query);
+                drop(interaction);
+                self.run_search(cx);
+                return;
+            }
+            if keystroke.key == "f3" || (keystroke.key == "g" && keystroke.modifiers.control) {
+                interaction.next_match();
+                cx.notify();
+                return;
+            }
+        }
+        drop(interaction);
+
         if keystroke.key == "enter" {
             let commit = self.preedit.lock().clone();
             if !commit.is_empty() {
@@ -51,21 +113,77 @@ impl TerminalPanel {
                 return;
             }
         }
+        if keystroke.modifiers.control && keystroke.key == "c" {
+            if let Some(text) = self.engine.lock().selection_text() {
+                // Copy to system clipboard not wired in spike — selection captured in engine.
+                let _ = text;
+            }
+        }
         if let Some(ch) = &keystroke.key_char {
-            self.bridge.write(self.slot, ch.as_bytes());
+            if let Some(bytes) = self.offer_paste_if_needed(ch) {
+                self.bridge.write(self.slot, &bytes);
+            } else if matches!(self.paste.lock().view, crate::vm::PasteConfirmView::Hidden) {
+                self.bridge.write(self.slot, ch.as_bytes());
+            }
+        }
+    }
+
+    fn offer_paste_if_needed(&self, text: &str) -> Option<Vec<u8>> {
+        if text.contains('\n') || text.contains('\r') {
+            let intercept = self.paste.lock().offer_paste(text, &self.paste_guard);
+            match intercept {
+                wheelterm_core::PasteIntercept::Send(bytes) => Some(bytes),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        let mut engine = self.engine.lock();
+        let mut interaction = self.interaction.lock();
+        let query = interaction.search_query.clone();
+        if query.is_empty() {
+            interaction.sync_matches(Vec::new(), None);
+            cx.notify();
+            return;
+        }
+        let (matches, err) = match interaction.search_mode {
+            SearchMode::Literal => (engine.search_literal(&query), None),
+            SearchMode::Regex => match engine.search_regex(&query) {
+                Ok(m) => (m, None),
+                Err(e) => (Vec::new(), Some(e.to_string())),
+            },
+        };
+        interaction.sync_matches(matches, err);
+        cx.notify();
+    }
+
+    pub fn paste_pending_view(&self) -> crate::vm::PasteConfirmView {
+        self.paste.lock().view.clone()
+    }
+
+    pub fn confirm_paste(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(bytes) = self.paste.lock().confirm() {
+            self.bridge.write(self.slot, &bytes);
+            cx.notify();
+            true
+        } else {
+            false
         }
     }
 }
 
 impl BasePanel for TerminalPanel {
     fn panel_name(&self) -> &'static str {
-        self.name
+        "terminal"
     }
 }
 
 impl Panel for TerminalPanel {
     fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.name
+        self.name.clone()
     }
 
     fn zoom_control(&self, _: &App) -> Option<PanelControl> {
@@ -127,6 +245,9 @@ impl EntityInputHandler for TerminalPanel {
     ) {
         if text.is_empty() {
             self.preedit.lock().clear();
+        } else if text.contains('\n') {
+            let _ = self.paste.lock().offer_paste(text, &self.paste_guard);
+            cx.notify();
         } else {
             *self.preedit.lock() = text.to_string();
         }
@@ -142,9 +263,12 @@ impl EntityInputHandler for TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         self.replace_text_in_range(range, text, window, cx);
-        if let Some(text) = text.strip_prefix('\n').or_else(|| text.get(..text.len())) {
-            if !text.is_empty() && new_selected_range.is_none() {
-                self.bridge.write(self.slot, text.as_bytes());
+        if text.contains('\n') {
+            return;
+        }
+        if let Some(stripped) = text.strip_prefix('\n').or_else(|| text.get(..text.len())) {
+            if !stripped.is_empty() && new_selected_range.is_none() {
+                self.bridge.write(self.slot, stripped.as_bytes());
                 self.preedit.lock().clear();
             }
         }
@@ -173,6 +297,7 @@ impl EntityInputHandler for TerminalPanel {
 impl Render for TerminalPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot = self.engine.lock().snapshot();
+        let interaction = self.interaction.lock();
         let mut lines = Vec::new();
         let cols = snapshot.cols as usize;
         for row in 0..snapshot.rows as usize {
@@ -184,18 +309,39 @@ impl Render for TerminalPanel {
             lines.push(text.trim_end().to_string());
         }
         let pre = self.preedit.lock().clone();
+        let search_open = interaction.search_open;
+        let match_label = interaction.match_label();
+        drop(interaction);
+
         div()
-            .id(self.name)
+            .id(format!("term-{}", self.slot))
             .text_size(px(13.))
             .bg(rgb(0x1e1e1e))
             .text_color(rgb(0xcccccc))
             .size_full()
-            .p_2()
+            .flex()
+            .flex_col()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 this.handle_keystroke(&event.keystroke, cx);
             }))
-            .children(lines.into_iter().map(|line| div().child(line)))
+            .when(search_open, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .p_1()
+                        .bg(rgb(0x333333))
+                        .child(Input::new(&self.search_input))
+                        .child(match_label),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(lines.into_iter().map(|line| div().child(line))),
+            )
             .when(!pre.is_empty(), |el| {
                 el.child(div().text_color(rgb(0x88ccff)).child(pre))
             })

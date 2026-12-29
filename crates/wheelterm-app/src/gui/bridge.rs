@@ -1,55 +1,167 @@
 //! Dedicated Tokio runtime + bounded channels bridging russh and GPUI.
 
-#![allow(dead_code)]
-
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{bounded, Receiver, Sender, TryRecvError};
+use crossbeam_channel::{bounded, Receiver, Sender};
 use gpui_kit::AsyncApp;
+use parking_lot::Mutex as PMutex;
 use tokio::runtime::Runtime;
-use wheelterm_core::Profile;
+use wheelterm_core::{CoreError, Profile, ProfileId, TunnelRule, TunnelSnapshot};
 use wheelterm_terminal::{AlacrittyTerminalEngine, TerminalEngine, TerminalSize};
-use wheelterm_transport_ssh::{SshConnection, SshProvider, TrustUnknownHostVerifier};
+use wheelterm_transport_ssh::{KnownHostsPolicy, SshConnection, SshShellSession};
 
-const EVENT_CAP: usize = 2048;
+use crate::vm::ApprovedFingerprintVerifier;
+
+const EVENT_CAP: usize = 4096;
 const COALESCE_MS: u64 = 12;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum UiSessionEvent {
-    Output { slot: usize, bytes: Vec<u8> },
-    Resized { slot: usize, cols: u16, rows: u16 },
-    Status { message: String },
+    Output {
+        slot: usize,
+        bytes: Vec<u8>,
+    },
+    Resized {
+        slot: usize,
+        cols: u16,
+        rows: u16,
+    },
+    Status {
+        message: String,
+    },
+    UnknownHost {
+        profile_id: ProfileId,
+        host: String,
+        port: u16,
+        fingerprint_sha256: String,
+        slot: usize,
+        profile: Profile,
+    },
+    HostKeyChanged {
+        host: String,
+        port: u16,
+    },
+    Connected {
+        profile_id: ProfileId,
+    },
+    ShellReady {
+        profile_id: ProfileId,
+        slot: usize,
+    },
+    TunnelsUpdated {
+        profile_id: ProfileId,
+        snapshots: Vec<TunnelSnapshot>,
+    },
+    Disconnected {
+        profile_id: ProfileId,
+    },
 }
 
 enum WorkerCmd {
-    Connect(Profile),
-    Write { slot: usize, data: Vec<u8> },
-    Resize { slot: usize, cols: u16, rows: u16 },
+    Connect {
+        profile: Profile,
+        profile_id: ProfileId,
+        slot: usize,
+    },
+    OpenShell {
+        profile_id: ProfileId,
+        slot: usize,
+    },
+    CloseSlot {
+        profile_id: ProfileId,
+        slot: usize,
+    },
+    Write {
+        slot: usize,
+        data: Vec<u8>,
+    },
+    Resize {
+        slot: usize,
+        cols: u16,
+        rows: u16,
+    },
+    OpenTunnel {
+        profile_id: ProfileId,
+        rule: TunnelRule,
+    },
+    CloseTunnel {
+        profile_id: ProfileId,
+        rule: TunnelRule,
+    },
+    RefreshTunnels {
+        profile_id: ProfileId,
+    },
+    Disconnect {
+        profile_id: ProfileId,
+    },
     Shutdown,
+}
+
+struct LiveConnection {
+    conn: Arc<SshConnection>,
+    shells: HashMap<usize, SshShellSession>,
 }
 
 pub struct SessionBridge {
     worker_tx: Sender<WorkerCmd>,
     ui_rx: Receiver<UiSessionEvent>,
+    approved: Arc<std::sync::Mutex<HashSet<String>>>,
+    pending_ui: Arc<PMutex<Vec<UiSessionEvent>>>,
     _runtime_thread: JoinHandle<()>,
 }
 
 impl SessionBridge {
-    pub fn new() -> Self {
-        let (worker_tx, worker_rx) = bounded(256);
+    pub fn new(approved: Arc<std::sync::Mutex<HashSet<String>>>) -> Self {
+        let (worker_tx, worker_rx) = bounded(512);
         let (ui_tx, ui_rx) = bounded(EVENT_CAP);
-        let _runtime_thread = thread::spawn(move || worker_main(worker_rx, ui_tx));
+        let approved_worker = approved.clone();
+        let pending_ui = Arc::new(PMutex::new(Vec::new()));
+        let pending_poll = pending_ui.clone();
+        let _runtime_thread = thread::spawn(move || worker_main(worker_rx, ui_tx, approved_worker));
+        let ui_rx_clone = ui_rx.clone();
+        thread::spawn(move || {
+            while let Ok(ev) = ui_rx_clone.recv() {
+                pending_poll.lock().push(ev);
+            }
+        });
         Self {
             worker_tx,
             ui_rx,
+            approved,
+            pending_ui,
             _runtime_thread,
         }
     }
 
-    pub fn connect(&self, profile: Profile) {
-        let _ = self.worker_tx.send(WorkerCmd::Connect(profile));
+    pub fn drain_events(&self) -> Vec<UiSessionEvent> {
+        std::mem::take(&mut *self.pending_ui.lock())
+    }
+
+    pub fn approved_fingerprints(&self) -> Arc<std::sync::Mutex<HashSet<String>>> {
+        self.approved.clone()
+    }
+
+    pub fn connect_profile(&self, profile: Profile, profile_id: ProfileId, slot: usize) {
+        let _ = self.worker_tx.send(WorkerCmd::Connect {
+            profile,
+            profile_id,
+            slot,
+        });
+    }
+
+    pub fn open_shell(&self, profile_id: ProfileId, slot: usize) {
+        let _ = self
+            .worker_tx
+            .send(WorkerCmd::OpenShell { profile_id, slot });
+    }
+
+    pub fn close_slot(&self, profile_id: ProfileId, slot: usize) {
+        let _ = self
+            .worker_tx
+            .send(WorkerCmd::CloseSlot { profile_id, slot });
     }
 
     pub fn write(&self, slot: usize, data: &[u8]) {
@@ -63,60 +175,104 @@ impl SessionBridge {
         let _ = self.worker_tx.send(WorkerCmd::Resize { slot, cols, rows });
     }
 
+    pub fn open_tunnel(&self, profile_id: ProfileId, rule: TunnelRule) {
+        let _ = self
+            .worker_tx
+            .send(WorkerCmd::OpenTunnel { profile_id, rule });
+    }
+
+    pub fn close_tunnel(&self, profile_id: ProfileId, rule: TunnelRule) {
+        let _ = self
+            .worker_tx
+            .send(WorkerCmd::CloseTunnel { profile_id, rule });
+    }
+
+    pub fn refresh_tunnels(&self, profile_id: ProfileId) {
+        let _ = self
+            .worker_tx
+            .send(WorkerCmd::RefreshTunnels { profile_id });
+    }
+
+    pub fn disconnect(&self, profile_id: ProfileId) {
+        let _ = self.worker_tx.send(WorkerCmd::Disconnect { profile_id });
+    }
+
     pub async fn run_event_loop(&self, cx: &mut AsyncApp) {
-        let ui_rx = self.ui_rx.clone();
         loop {
-            let deadline = Instant::now() + Duration::from_millis(COALESCE_MS);
-            while Instant::now() < deadline {
-                match ui_rx.try_recv() {
-                    Ok(_ev) => {}
-                    Err(TryRecvError::Empty) => {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(1))
-                            .await;
-                    }
-                    Err(TryRecvError::Disconnected) => return,
-                }
-            }
+            cx.background_executor()
+                .timer(Duration::from_millis(COALESCE_MS))
+                .await;
         }
     }
 }
 
-fn worker_main(worker_rx: Receiver<WorkerCmd>, ui_tx: Sender<UiSessionEvent>) {
+fn make_policy(approved: Arc<std::sync::Mutex<HashSet<String>>>) -> KnownHostsPolicy {
+    let path = dirs::home_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".wheelterm")
+        .join("known_hosts");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    KnownHostsPolicy {
+        store: wheelterm_transport_ssh::KnownHostsStore::with_path(path),
+        verifier: Arc::new(ApprovedFingerprintVerifier::new(approved)),
+        learn_on_approve: true,
+    }
+}
+
+fn worker_main(
+    worker_rx: Receiver<WorkerCmd>,
+    ui_tx: Sender<UiSessionEvent>,
+    approved: Arc<std::sync::Mutex<HashSet<String>>>,
+) {
+    let policy = make_policy(approved);
     let rt = Runtime::new().expect("tokio runtime");
     rt.block_on(async move {
-        let provider = SshProvider::with_verifier(Arc::new(TrustUnknownHostVerifier));
-        let mut engines = [
-            AlacrittyTerminalEngine::new(80, 24),
-            AlacrittyTerminalEngine::new(80, 24),
-        ];
-        let mut shells = [None, None];
+        let mut connections: HashMap<ProfileId, LiveConnection> = HashMap::new();
+        let mut slot_owner: HashMap<usize, ProfileId> = HashMap::new();
+        let mut engines: HashMap<usize, AlacrittyTerminalEngine> = HashMap::new();
 
         while let Ok(cmd) = worker_rx.recv() {
             match cmd {
                 WorkerCmd::Shutdown => break,
-                WorkerCmd::Connect(profile) => {
-                    let policy = wheelterm_transport_ssh::host_key::test_known_hosts_path(
-                        std::env::temp_dir().as_path(),
-                    );
-                    match SshConnection::connect(&profile, policy).await {
+                WorkerCmd::Connect {
+                    profile,
+                    profile_id,
+                    slot,
+                } => {
+                    if connections.contains_key(&profile_id) {
+                        open_shell(&mut connections, &mut slot_owner, &ui_tx, profile_id, slot)
+                            .await;
+                        continue;
+                    }
+                    let (host, port) = ssh_endpoint(&profile);
+                    match SshConnection::connect(&profile, policy.clone()).await {
                         Ok(conn) => {
-                            let conn = Arc::new(conn);
-                            for (slot, shell_slot) in shells.iter_mut().enumerate().take(2) {
-                                match conn.open_shell(80, 24).await {
-                                    Ok(shell) => {
-                                        *shell_slot = Some(shell);
-                                        let _ = ui_tx.send(UiSessionEvent::Status {
-                                            message: format!("Shell {slot} ready"),
-                                        });
-                                    }
-                                    Err(err) => {
-                                        let _ = ui_tx.send(UiSessionEvent::Status {
-                                            message: format!("Shell open failed: {err}"),
-                                        });
-                                    }
-                                }
-                            }
+                            connections.insert(
+                                profile_id,
+                                LiveConnection {
+                                    conn: Arc::new(conn),
+                                    shells: HashMap::new(),
+                                },
+                            );
+                            let _ = ui_tx.send(UiSessionEvent::Connected { profile_id });
+                            open_shell(&mut connections, &mut slot_owner, &ui_tx, profile_id, slot)
+                                .await;
+                            push_tunnels(&connections, &ui_tx, profile_id).await;
+                        }
+                        Err(CoreError::UnknownSshHost { fingerprint_sha256 }) => {
+                            let _ = ui_tx.send(UiSessionEvent::UnknownHost {
+                                profile_id,
+                                host,
+                                port,
+                                fingerprint_sha256,
+                                slot,
+                                profile,
+                            });
+                        }
+                        Err(CoreError::SshHostKeyChanged { host, port }) => {
+                            let _ = ui_tx.send(UiSessionEvent::HostKeyChanged { host, port });
                         }
                         Err(err) => {
                             let _ = ui_tx.send(UiSessionEvent::Status {
@@ -124,29 +280,154 @@ fn worker_main(worker_rx: Receiver<WorkerCmd>, ui_tx: Sender<UiSessionEvent>) {
                             });
                         }
                     }
-                    let _ = provider;
+                }
+                WorkerCmd::OpenShell { profile_id, slot } => {
+                    open_shell(&mut connections, &mut slot_owner, &ui_tx, profile_id, slot).await;
+                }
+                WorkerCmd::CloseSlot { profile_id, slot } => {
+                    slot_owner.remove(&slot);
+                    engines.remove(&slot);
+                    if let Some(live) = connections.get_mut(&profile_id) {
+                        if let Some(shell) = live.shells.remove(&slot) {
+                            shell.close();
+                        }
+                        let _ = live.conn.maybe_disconnect_if_idle().await;
+                        if live.conn.is_disconnected() {
+                            connections.remove(&profile_id);
+                            let _ = ui_tx.send(UiSessionEvent::Disconnected { profile_id });
+                        }
+                    }
                 }
                 WorkerCmd::Write { slot, data } => {
-                    if let Some(shell) = shells[slot].as_ref() {
-                        let _ = shell.write(&data).await;
+                    if let Some(profile_id) = slot_owner.get(&slot) {
+                        if let Some(live) = connections.get(profile_id) {
+                            if let Some(shell) = live.shells.get(&slot) {
+                                let _ = shell.write(&data).await;
+                            }
+                        }
                     }
                 }
                 WorkerCmd::Resize { slot, cols, rows } => {
-                    if let Some(shell) = shells[slot].as_mut() {
-                        let _ = shell.resize(cols, rows).await;
+                    if let Some(profile_id) = slot_owner.get(&slot) {
+                        if let Some(live) = connections.get(profile_id) {
+                            if let Some(shell) = live.shells.get(&slot) {
+                                let _ = shell.resize(cols, rows).await;
+                            }
+                        }
                     }
-                    engines[slot].resize(TerminalSize { cols, rows }).ok();
-                    let _ = ui_tx.send(UiSessionEvent::Resized { slot, cols, rows });
-                }
-            }
-            for slot in 0..2 {
-                if let Some(shell) = shells[slot].as_mut() {
-                    while let Some(bytes) = shell.recv_output().await {
-                        let _ = engines[slot].write_bytes(&bytes);
-                        let _ = ui_tx.send(UiSessionEvent::Output { slot, bytes });
+                    if let Some(engine) = engines.get_mut(&slot) {
+                        let _ = engine.resize(TerminalSize { cols, rows });
+                        let _ = ui_tx.send(UiSessionEvent::Resized { slot, cols, rows });
                     }
                 }
+                WorkerCmd::OpenTunnel { profile_id, rule } => {
+                    if let Some(live) = connections.get(&profile_id) {
+                        match live.conn.open_tunnel(rule).await {
+                            Ok(()) => push_tunnels(&connections, &ui_tx, profile_id).await,
+                            Err(err) => {
+                                let _ = ui_tx.send(UiSessionEvent::Status {
+                                    message: format!("tunnel open failed: {err}"),
+                                });
+                            }
+                        }
+                    }
+                }
+                WorkerCmd::CloseTunnel { profile_id, rule } => {
+                    if let Some(live) = connections.get(&profile_id) {
+                        let _ = live.conn.close_tunnel(&rule).await;
+                        push_tunnels(&connections, &ui_tx, profile_id).await;
+                    }
+                }
+                WorkerCmd::RefreshTunnels { profile_id } => {
+                    push_tunnels(&connections, &ui_tx, profile_id).await;
+                }
+                WorkerCmd::Disconnect { profile_id } => {
+                    if let Some(live) = connections.remove(&profile_id) {
+                        for (_, shell) in live.shells {
+                            shell.close();
+                        }
+                        let _ = live.conn.close().await;
+                        let _ = ui_tx.send(UiSessionEvent::Disconnected { profile_id });
+                    }
+                }
             }
+
+            pump_outputs(&mut connections, &slot_owner, &mut engines, &ui_tx).await;
         }
     });
+}
+
+fn ssh_endpoint(profile: &Profile) -> (String, u16) {
+    match &profile.transport {
+        wheelterm_core::TransportConfig::Ssh(ssh) => (ssh.host.clone(), ssh.port),
+        _ => (String::new(), 22),
+    }
+}
+
+async fn open_shell(
+    connections: &mut HashMap<ProfileId, LiveConnection>,
+    slot_owner: &mut HashMap<usize, ProfileId>,
+    ui_tx: &Sender<UiSessionEvent>,
+    profile_id: ProfileId,
+    slot: usize,
+) {
+    let Some(live) = connections.get_mut(&profile_id) else {
+        let _ = ui_tx.send(UiSessionEvent::Status {
+            message: "no active connection for profile".into(),
+        });
+        return;
+    };
+    match live.conn.open_shell(80, 24).await {
+        Ok(shell) => {
+            live.shells.insert(slot, shell);
+            slot_owner.insert(slot, profile_id);
+            let _ = ui_tx.send(UiSessionEvent::ShellReady { profile_id, slot });
+        }
+        Err(err) => {
+            let _ = ui_tx.send(UiSessionEvent::Status {
+                message: format!("Shell open failed: {err}"),
+            });
+        }
+    }
+}
+
+async fn push_tunnels(
+    connections: &HashMap<ProfileId, LiveConnection>,
+    ui_tx: &Sender<UiSessionEvent>,
+    profile_id: ProfileId,
+) {
+    if let Some(live) = connections.get(&profile_id) {
+        let snapshots = live.conn.list_tunnels().await;
+        let _ = ui_tx.send(UiSessionEvent::TunnelsUpdated {
+            profile_id,
+            snapshots,
+        });
+    }
+}
+
+async fn pump_outputs(
+    connections: &mut HashMap<ProfileId, LiveConnection>,
+    slot_owner: &HashMap<usize, ProfileId>,
+    engines: &mut HashMap<usize, AlacrittyTerminalEngine>,
+    ui_tx: &Sender<UiSessionEvent>,
+) {
+    let slots: Vec<usize> = slot_owner.keys().copied().collect();
+    for slot in slots {
+        let Some(profile_id) = slot_owner.get(&slot) else {
+            continue;
+        };
+        let Some(live) = connections.get_mut(profile_id) else {
+            continue;
+        };
+        let Some(shell) = live.shells.get_mut(&slot) else {
+            continue;
+        };
+        while let Some(bytes) = shell.recv_output().await {
+            let engine = engines
+                .entry(slot)
+                .or_insert_with(|| AlacrittyTerminalEngine::new(80, 24));
+            let _ = engine.write_bytes(&bytes);
+            let _ = ui_tx.send(UiSessionEvent::Output { slot, bytes });
+        }
+    }
 }

@@ -1,5 +1,7 @@
 //! WheelTerm application entry — Phase 0 headless bootstrap; enable `gui` for gpui-kit spike.
 
+mod vm;
+
 #[cfg(feature = "gui")]
 mod gui;
 

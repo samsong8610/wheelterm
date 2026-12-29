@@ -1,6 +1,6 @@
 //! SSH connection lifecycle and multiplexing.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,6 +32,7 @@ pub struct SshConnection {
     remote_whitelist: Arc<RwLock<Vec<RemoteForwardEntry>>>,
     disconnected: Arc<AtomicBool>,
     shell_tasks: Arc<Mutex<Vec<AbortHandle>>>,
+    open_shells: Arc<AtomicUsize>,
 }
 
 pub struct SshShellSession {
@@ -39,6 +40,8 @@ pub struct SshShellSession {
     write_tx: mpsc::Sender<Vec<u8>>,
     pub output_rx: mpsc::Receiver<Vec<u8>>,
     resize_tx: mpsc::Sender<(u16, u16)>,
+    abort_handles: Vec<AbortHandle>,
+    open_shells: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for SshShellSession {
@@ -119,6 +122,7 @@ impl SshConnection {
             remote_whitelist,
             disconnected,
             shell_tasks: Arc::new(Mutex::new(Vec::new())),
+            open_shells: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -208,18 +212,31 @@ impl SshConnection {
             crate::handler::pump_channel(read_half, output_tx).await;
         });
 
-        self.shell_tasks
-            .lock()
-            .await
-            .push(writer_task.abort_handle());
-        self.shell_tasks.lock().await.push(pump_task.abort_handle());
+        let abort_handles = vec![writer_task.abort_handle(), pump_task.abort_handle()];
+        self.open_shells.fetch_add(1, Ordering::Relaxed);
+        let open_shells = self.open_shells.clone();
 
         Ok(SshShellSession {
             id: uuid::Uuid::new_v4(),
             write_tx,
             output_rx,
             resize_tx,
+            abort_handles,
+            open_shells,
         })
+    }
+
+    pub fn active_shell_count(&self) -> usize {
+        self.open_shells.load(Ordering::Relaxed)
+    }
+
+    pub async fn maybe_disconnect_if_idle(&self) -> CoreResult<()> {
+        let shells = self.active_shell_count();
+        let tunnels = self.list_tunnels().await.into_iter().any(|t| t.active);
+        if shells == 0 && !tunnels {
+            self.close().await?;
+        }
+        Ok(())
     }
 
     pub async fn active_tunnel_rules(&self) -> Vec<TunnelRule> {
@@ -232,6 +249,13 @@ impl SshConnection {
 }
 
 impl SshShellSession {
+    pub fn close(self) {
+        for abort in self.abort_handles {
+            abort.abort();
+        }
+        self.open_shells.fetch_sub(1, Ordering::Relaxed);
+    }
+
     pub async fn write(&self, data: &[u8]) -> CoreResult<()> {
         self.write_tx
             .try_send(data.to_vec())
