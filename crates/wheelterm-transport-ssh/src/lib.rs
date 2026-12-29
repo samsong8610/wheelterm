@@ -15,14 +15,14 @@ use thiserror::Error;
 
 use wheelterm_core::{
     ConnectionProvider, CoreError, CoreResult, Profile, SessionHandle, TerminalSession,
-    TransportKind, TunnelCapable, TunnelRule,
+    TransportKind, TunnelCapable, TunnelRule, TunnelSnapshot,
 };
 
 pub use config_import::SshConfigImporter;
 pub use connection::{SshConnection, SshShellSession};
 pub use host_key::{
-    fingerprint_sha256, HostKeyVerifier, KnownHostsPolicy, StrictHostKeyVerifier,
-    TrustUnknownHostVerifier,
+    fingerprint_sha256, HostKeyVerifier, KnownHostVerdict, KnownHostsPolicy, KnownHostsStore,
+    StrictHostKeyVerifier, TrustUnknownHostVerifier,
 };
 pub use session::SshTerminalSession;
 pub use tunnel::TunnelManager;
@@ -115,13 +115,25 @@ impl TunnelCapable for SshProvider {
             .connections
             .get(&session.id)
             .ok_or_else(|| CoreError::Transport("unknown SSH session".into()))?;
-        let mut mgr = TunnelManager::new(conn.handle.clone(), conn.remote_whitelist.clone());
-        mgr.plan(std::slice::from_ref(&rule))?;
-        mgr.start_all().await
+        conn.open_tunnel(rule).await
     }
 
-    async fn close_tunnel(&self, _: &SessionHandle, _: &TunnelRule) -> CoreResult<()> {
-        Ok(())
+    async fn close_tunnel(&self, session: &SessionHandle, rule: &TunnelRule) -> CoreResult<()> {
+        let conn = self
+            .inner
+            .connections
+            .get(&session.id)
+            .ok_or_else(|| CoreError::Transport("unknown SSH session".into()))?;
+        conn.close_tunnel(rule).await
+    }
+
+    async fn list_tunnels(&self, session: &SessionHandle) -> CoreResult<Vec<TunnelSnapshot>> {
+        let conn = self
+            .inner
+            .connections
+            .get(&session.id)
+            .ok_or_else(|| CoreError::Transport("unknown SSH session".into()))?;
+        Ok(conn.list_tunnels().await)
     }
 }
 

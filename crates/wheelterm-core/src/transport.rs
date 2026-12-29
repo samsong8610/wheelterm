@@ -37,6 +37,9 @@ pub struct SshTransportConfig {
     pub strict_host_key_checking: bool,
     #[serde(default)]
     pub agent_forwarding: bool,
+    /// Authenticate with keys from the local SSH agent (`SSH_AUTH_SOCK`).
+    #[serde(default)]
+    pub use_ssh_agent: bool,
 }
 
 const fn default_true() -> bool {
@@ -55,6 +58,7 @@ impl Default for SshTransportConfig {
             tunnels: Vec::new(),
             strict_host_key_checking: true,
             agent_forwarding: false,
+            use_ssh_agent: false,
         }
     }
 }

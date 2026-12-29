@@ -27,3 +27,4 @@ anyhow.workspace = true
 wheelterm-terminal.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 tempfile = "3"
+rand = "0.10"

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use parking_lot::RwLock;
@@ -8,16 +9,32 @@ use russh::Error as RusshError;
 use russh::{ChannelMsg, ChannelOpenFailure, ChannelReadHalf};
 use tokio::net::TcpStream;
 use tracing::{debug, warn};
-use wheelterm_core::RemoteTunnel;
 
-use crate::host_key::KnownHostsPolicy;
+use crate::host_key::{KnownHostVerdict, KnownHostsPolicy};
+use crate::tunnel::TunnelStats;
+
+/// Active remote (`-R`) forward registered on the SSH session.
+#[derive(Debug, Clone)]
+pub struct RemoteForwardEntry {
+    pub listen_host: String,
+    pub listen_port: u16,
+    pub target_host: String,
+    pub target_port: u16,
+    pub stats: Arc<TunnelStats>,
+}
+
+pub fn hosts_equiv(a: &str, b: &str) -> bool {
+    a == b || (a == "127.0.0.1" && b == "localhost") || (a == "localhost" && b == "127.0.0.1")
+}
 
 #[derive(Clone)]
 pub struct WheeltermSshHandler {
     pub host: String,
     pub port: u16,
     pub policy: KnownHostsPolicy,
-    pub remote_whitelist: Arc<RwLock<Vec<RemoteTunnel>>>,
+    pub remote_whitelist: Arc<RwLock<Vec<RemoteForwardEntry>>>,
+    pub last_verdict: Arc<RwLock<Option<KnownHostVerdict>>>,
+    pub disconnected: Arc<AtomicBool>,
 }
 
 impl Handler for WheeltermSshHandler {
@@ -28,10 +45,23 @@ impl Handler for WheeltermSshHandler {
         key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         let public = key.public_key();
+        let verdict = self.policy.inspect(&self.host, self.port, &public);
+        match &verdict {
+            Ok(v) => *self.last_verdict.write() = Some(v.clone()),
+            Err(_) => *self.last_verdict.write() = None,
+        }
         Ok(self
             .policy
             .check(&self.host, self.port, &public)
             .unwrap_or(false))
+    }
+
+    async fn disconnected(
+        &mut self,
+        _: russh::client::DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        self.disconnected.store(true, Ordering::Release);
+        Ok(())
     }
 
     async fn server_channel_open_forwarded_tcpip(
@@ -44,11 +74,16 @@ impl Handler for WheeltermSshHandler {
         reply: ChannelOpenHandle,
         _: &mut client::Session,
     ) -> Result<(), Self::Error> {
-        let allowed = self.remote_whitelist.read().iter().any(|rule| {
-            (rule.target_host == connected_address || rule.target_host == "localhost")
-                && rule.target_port == connected_port as u16
-        });
-        if !allowed {
+        let rule = self
+            .remote_whitelist
+            .read()
+            .iter()
+            .find(|rule| {
+                hosts_equiv(&rule.listen_host, connected_address)
+                    && rule.listen_port == connected_port as u16
+            })
+            .cloned();
+        let Some(rule) = rule else {
             warn!(
                 %connected_address,
                 connected_port,
@@ -58,11 +93,13 @@ impl Handler for WheeltermSshHandler {
                 .reject(ChannelOpenFailure::AdministrativelyProhibited)
                 .await;
             return Ok(());
-        }
+        };
         reply.accept().await;
-        let host = connected_address.to_owned();
+        let target = format!("{}:{}", rule.target_host, rule.target_port);
+        let stats = rule.stats.clone();
+        stats.connections.fetch_add(1, Ordering::Relaxed);
         tokio::spawn(async move {
-            if let Err(err) = proxy_forwarded_channel(channel, host, connected_port).await {
+            if let Err(err) = proxy_forwarded_channel(channel, &target, Some(stats)).await {
                 debug!(?err, "remote forward proxy ended");
             }
         });
@@ -72,15 +109,26 @@ impl Handler for WheeltermSshHandler {
 
 async fn proxy_forwarded_channel(
     channel: Channel<Msg>,
-    host: String,
-    port: u32,
+    target_addr: &str,
+    stats: Option<Arc<TunnelStats>>,
 ) -> Result<(), RusshError> {
-    let addr = format!("{host}:{port}");
-    let mut tcp = TcpStream::connect(&addr).await.map_err(RusshError::IO)?;
-    let mut stream = channel.into_stream();
-    tokio::io::copy_bidirectional(&mut tcp, &mut stream)
+    let mut tcp = TcpStream::connect(target_addr)
         .await
         .map_err(RusshError::IO)?;
+    let mut stream = channel.into_stream();
+    if let Some(stats) = stats {
+        tokio::io::copy_bidirectional(&mut tcp, &mut stream)
+            .await
+            .map(|(sent, recv)| {
+                stats.bytes_sent.fetch_add(sent, Ordering::Relaxed);
+                stats.bytes_received.fetch_add(recv, Ordering::Relaxed);
+            })
+            .map_err(RusshError::IO)?;
+    } else {
+        tokio::io::copy_bidirectional(&mut tcp, &mut stream)
+            .await
+            .map_err(RusshError::IO)?;
+    }
     Ok(())
 }
 
