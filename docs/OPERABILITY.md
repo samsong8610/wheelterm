@@ -98,6 +98,14 @@ zip 使用纯 Rust `deflate`（`zip` crate，`default-features = false`），Lin
 
 若启动失败，状态栏显示完整日志目录路径，便于手动打开。
 
+### GUI 启动致命错误
+
+当主窗口或图形子系统初始化失败时：
+
+- **文件日志**（`logs/app/`）记录 `error_chain`（anyhow 完整 `{:#}` 原因链）与 `error_debug`（调试表示），不再仅保留顶层 `Creating DirectX renderer` 一句。
+- **Windows** 会弹出 `MessageBoxW`，正文含摘要、完整原因链及日志目录路径。
+- WSL2 交叉编译 Windows GUI 时若未嵌入 D3D11 着色器，原因链中通常会出现 `gpui_renderer_d3d11 was built without compiled shaders`；见 [BUILD-WSL2.md](./BUILD-WSL2.md) 第 2.1.1 节。
+
 ## 运行态健康视图
 
 命令面板 **Show Runtime Health** 或状态栏 **Health** 打开运行态摘要模态框；状态栏另有一行短摘要（SSH 连接数、终端通道数、隧道数、当前日志级别、最近通知）。

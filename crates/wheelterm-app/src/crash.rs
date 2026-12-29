@@ -5,8 +5,24 @@ use std::panic;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use anyhow::Error as AnyhowError;
 use chrono::Local;
 use wheelterm_core::WheeltermPaths;
+
+/// Full cause chain for dialogs and log summaries (anyhow `{:#}` display).
+pub fn format_error_chain(err: &AnyhowError) -> String {
+    format!("{err:#}")
+}
+
+/// Logs an anyhow error with both human-readable chain and debug representation.
+pub fn log_error_chain(err: &AnyhowError, summary: &str, message: &'static str) {
+    tracing::error!(
+        %summary,
+        error_chain = %format_error_chain(err),
+        error_debug = ?err,
+        "{message}"
+    );
+}
 
 static PATHS: OnceLock<Arc<WheeltermPaths>> = OnceLock::new();
 
@@ -103,19 +119,26 @@ fn sanitize_panic_text(input: &str) -> String {
 }
 
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
-pub fn report_fatal_startup_error(summary: &str, paths: &WheeltermPaths, detail: Option<&str>) {
+pub fn report_fatal_startup_error(
+    summary: &str,
+    paths: &WheeltermPaths,
+    detail: Option<&AnyhowError>,
+) {
     let app_log_dir = paths.logs_app_dir();
     let crash_dir = paths.logs_crashes_dir();
-    let message = format!(
-        "{summary}\n\nApp logs: {}\nCrash reports: {}",
+    let log_paths = format!(
+        "App logs: {}\nCrash reports: {}",
         app_log_dir.display(),
         crash_dir.display()
     );
-    if let Some(detail) = detail {
-        tracing::error!(%detail, %summary, "fatal startup error");
+    let message = if let Some(err) = detail {
+        let chain = format_error_chain(err);
+        log_error_chain(err, summary, "fatal startup error");
+        format!("{summary}\n\n{chain}\n\n{log_paths}")
     } else {
         tracing::error!(%summary, "fatal startup error");
-    }
+        format!("{summary}\n\n{log_paths}")
+    };
     show_fatal_dialog(&message);
 }
 
@@ -193,5 +216,19 @@ mod tests {
     #[test]
     fn sanitize_redacts_credential_panic_text() {
         assert!(sanitize_panic_text("bad password: hunter2").contains("redacted"));
+    }
+
+    #[test]
+    fn error_chain_format_includes_nested_causes() {
+        let root: AnyhowError = anyhow::anyhow!("HRESULT 0x887A0001");
+        let err = root
+            .context("CreatePixelShader failed")
+            .context("Creating DirectX render pipelines")
+            .context("Creating DirectX renderer");
+        let formatted = format_error_chain(&err);
+        assert!(formatted.contains("Creating DirectX renderer"));
+        assert!(formatted.contains("Creating DirectX render pipelines"));
+        assert!(formatted.contains("CreatePixelShader failed"));
+        assert!(formatted.contains("HRESULT 0x887A0001"));
     }
 }

@@ -77,9 +77,59 @@ cargo xwin build -p wheelterm-app --features gui --target x86_64-pc-windows-msvc
 AWS_LC_SYS_NO_ASM=1 cargo xwin build -p wheelterm-app --features gui --target x86_64-pc-windows-msvc --release
 ```
 
-产物：`target/x86_64-pc-windows-msvc/release/wheelterm-app.exe`（具体二进制名以 crate 为准）。
+产物：`target/x86_64-pc-windows-msvc/release/wheelterm.exe`（`wheelterm-app` crate 的二进制名）。
 
 `cargo-xwin` 会拉取/使用 Windows SDK 与 MSVC 链接器；首次构建时间较长。若缺少权限下载 SDK，可在 **Windows 原生 PowerShell** 中构建（见下）。
+
+### 2.1.1 `gpui_renderer_d3d11` 着色器与 WSL2 交叉编译（重要）
+
+GPUI 在 Windows 上通过 `gpui_renderer_d3d11` 使用 **预编译 HLSL（`.cso`）**。其 `build.rs` 行为如下：
+
+| 构建 host | Profile | 行为 |
+|-----------|---------|------|
+| **Windows** | debug / release | 调用 Windows SDK 的 `fxc.exe` 编译 `shaders.hlsl` |
+| **Linux（含 WSL2）** | **release** | **编译期 `panic`**，除非设置 `GPUI_SHADERS_DIR`（见下） |
+| **Linux（含 WSL2）** | **debug** | 写入 **空占位** `.cso`；`cargo check`/链接可通过，但 **真机运行无法创建 D3D11 渲染器** |
+
+占位 debug 产物在运行时会在 `shader_bytes()` 处失败，典型原因链中包含：
+
+`Creating DirectX renderer` → `Creating DirectX render pipelines` → **`gpui_renderer_d3d11 was built without compiled shaders; see build.rs`**
+
+**Release 交叉编译推荐流程**（在 WSL2 内产可在 Windows 11 真机运行的 GUI 包）：
+
+1. 在 **Windows 原生**（或能运行 `fxc.exe` 的环境）先构建一次依赖，收集着色器目录：
+
+   ```powershell
+   cargo build -p gpui_renderer_d3d11 --target x86_64-pc-windows-msvc --release
+   # 着色器在类似路径（$HASH 为 Cargo 构建目录哈希）：
+   # target\x86_64-pc-windows-msvc\release\build\gpui_renderer_d3d11-<hash>\out\
+   ```
+
+2. 将该 `out` 目录下全部 `*_vs.cso` / `*_ps.cso`（共 16 个）复制到 WSL2 可访问路径，例如 `/mnt/c/dev/gpui-d3d11-shaders`。
+
+3. 在 WSL2 内 **release** 交叉构建时导出环境变量：
+
+   ```bash
+   export GPUI_SHADERS_DIR=/mnt/c/dev/gpui-d3d11-shaders
+   cargo xwin build -p wheelterm-app --features gui --target x86_64-pc-windows-msvc --release
+   ```
+
+可选：`GPUI_FXC_PATH` 指向 `fxc.exe` 仅在 **Windows host** 上编译 shader 时有效；Linux/WSL2 上 **没有** `fxc.exe`，不能单靠该变量在 WSL2 内编译 shader。
+
+### 2.1.2 真机仍报 `Creating DirectX renderer` 时的排查
+
+完整原因链会写入 `logs/app/` 并出现在启动失败弹窗中（`{:#}` 多行 cause）。在已嵌入合法 `.cso` 的前提下，常见下一层 context 包括：
+
+| 下层 context | 含义与应对 |
+|--------------|------------|
+| `Creating DirectX render pipelines` + shader/空字节 | 仍为 **未嵌入 shader** 的 debug 交叉产物 → 用上一节 release + `GPUI_SHADERS_DIR` 或 Windows 原生 release 构建 |
+| `Creating DirectComposition` / `Setting swap chain for DirectComposition` | RDP、旧驱动或合成器问题 → 设置 `GPUI_DISABLE_DIRECT_COMPOSITION=1`（或 `true`）后重试 |
+| `CreateSwapChainForComposition` / `CreateSwapChainForHwnd`（HRESULT） | 显示器/GPU 策略 → 更新显卡驱动；远程桌面可试禁用 DirectComposition |
+| `Creating DXGI device` | DXGI 设备封装失败 → 同上，或检查多 GPU 默认适配器 |
+
+`D3D11_CREATE_DEVICE_DEBUG` 仅在 **debug_assertions** 且 DXGI 调试层可用时启用；Sam 安装图形诊断工具后 **release** 构建通常仍不走调试层，不会因缺少调试层单独失败。
+
+**后端切换**：`gpui` / `gpui-kit` **0.3.x** 在 Windows 桌面路径固定为 **D3D11**（`gpui_platform_windows` + `gpui_renderer_d3d11`），**没有** `GPUI_GPU` 或 Cargo feature 可切换到 `wgpu`/WARP；`gpui_renderer_wgpu` 用于 Linux/macOS/Web 等目标。无法在 wheelterm 侧通过环境变量强制软件渲染。
 
 ### 2.2 Windows 原生 PowerShell（对照）
 
