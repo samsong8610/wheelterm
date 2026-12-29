@@ -7,6 +7,7 @@ use gpui_kit::{div, px, rgb, App, Context, Entity, EventEmitter, FocusHandle, Fo
 use wheelterm_core::ProfileId;
 
 use crate::vm::{default_ssh_draft, SshAuthMethod, SshProfileDraft};
+use wheelterm_transport_ssh::parse_proxy_jump_spec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileFormMode {
@@ -26,6 +27,7 @@ pub struct ProfileFormPanel {
     password: Entity<InputState>,
     key_path: Entity<InputState>,
     passphrase: Entity<InputState>,
+    proxy_jump: Entity<InputState>,
     pub save_requested: bool,
     pub cancel_requested: bool,
     message: String,
@@ -45,6 +47,7 @@ impl ProfileFormPanel {
             password: cx.new(|cx| InputState::new(window, cx)),
             key_path: cx.new(|cx| InputState::new(window, cx)),
             passphrase: cx.new(|cx| InputState::new(window, cx)),
+            proxy_jump: cx.new(|cx| InputState::new(window, cx)),
             save_requested: false,
             cancel_requested: false,
             message: String::new(),
@@ -89,6 +92,8 @@ impl ProfileFormPanel {
         };
         self.draft.agent_forwarding = false;
         self.draft.use_ssh_agent = self.auth_method == SshAuthMethod::SshAgent;
+        let jump = self.proxy_jump.read(cx).value().to_string();
+        self.draft.proxy_jump = parse_proxy_jump_spec(&jump);
     }
 
     pub fn set_message(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
@@ -141,6 +146,8 @@ impl Render for ProfileFormPanel {
             .child(Input::new(&self.port))
             .child("Username")
             .child(Input::new(&self.user))
+            .child("ProxyJump (comma-separated, e.g. bastion:22,user@jump:2222)")
+            .child(Input::new(&self.proxy_jump))
             .child("Auth: password / key / agent")
             .child(
                 div()

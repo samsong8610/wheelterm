@@ -6,7 +6,8 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use uuid::Uuid;
 use wheelterm_core::{
-    CoreError, CoreResult, Profile, ProfileGroup, ProfileId, SshTransportConfig, TransportConfig,
+    CoreError, CoreResult, Profile, ProfileGroup, ProfileId, SshProxyHop, SshTransportConfig,
+    TransportConfig,
 };
 use wheelterm_storage::{sanitize_transport_for_storage, ProfileStore, SecretStore};
 
@@ -31,6 +32,7 @@ pub struct SshProfileDraft {
     pub key_passphrase: Option<String>,
     pub agent_forwarding: bool,
     pub use_ssh_agent: bool,
+    pub proxy_jump: Vec<SshProxyHop>,
 }
 
 impl SshProfileDraft {
@@ -118,6 +120,7 @@ impl<P: ProfileStore, S: SecretStore> ProfileEditorService<P, S> {
             username: draft.username.clone(),
             agent_forwarding: draft.agent_forwarding,
             use_ssh_agent: draft.use_ssh_agent,
+            proxy_jump: draft.proxy_jump.clone(),
             password: None,
             private_key_passphrase: None,
             ..Default::default()
@@ -283,6 +286,30 @@ mod tests {
             panic!("ssh");
         };
         assert_eq!(ssh2.password.as_deref(), Some("secret"));
+    }
+
+    #[tokio::test]
+    async fn proxy_jump_round_trips_in_draft() {
+        let store = WritableMemory::default();
+        let secrets = MemorySecretStore::default();
+        let svc = ProfileEditorService::new(store, secrets);
+        let draft = SshProfileDraft {
+            name: "jump".into(),
+            host: "target".into(),
+            username: "u".into(),
+            proxy_jump: vec![SshProxyHop {
+                host: "bastion".into(),
+                port: 2222,
+                username: Some("jumpuser".into()),
+            }],
+            ..default_ssh_draft()
+        };
+        let profile = svc.save_ssh_profile(None, &draft).await.unwrap();
+        let TransportConfig::Ssh(ssh) = &profile.transport else {
+            panic!("ssh");
+        };
+        assert_eq!(ssh.proxy_jump.len(), 1);
+        assert_eq!(ssh.proxy_jump[0].port, 2222);
     }
 
     #[tokio::test]

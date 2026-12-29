@@ -4,6 +4,8 @@ mod bridge;
 mod modals;
 mod profile_form;
 mod session_sidebar;
+mod sftp_panel;
+mod ssh_import_modal;
 mod terminal_view;
 mod transport_forms;
 mod tunnel_dock;
@@ -396,6 +398,7 @@ impl AppState {
                         private_key_path: ssh.private_key_path.clone(),
                         agent_forwarding: ssh.agent_forwarding,
                         use_ssh_agent: ssh.use_ssh_agent,
+                        proxy_jump: ssh.proxy_jump.clone(),
                         ..Default::default()
                     };
                     form.update(cx, |f, cx| f.load_draft(draft, cx));

@@ -5,6 +5,9 @@ mod connection;
 mod handler;
 pub mod host_key;
 mod session;
+mod sftp;
+#[cfg(test)]
+mod sftp_vfs;
 mod tunnel;
 
 use std::sync::Arc;
@@ -13,12 +16,18 @@ use async_trait::async_trait;
 use dashmap::DashMap;
 use thiserror::Error;
 
+use std::path::Path;
+
 use wheelterm_core::{
-    ConnectionProvider, CoreError, CoreResult, Profile, SessionHandle, TerminalSession,
-    TransportKind, TunnelCapable, TunnelRule, TunnelSnapshot,
+    ConnectionProvider, CoreError, CoreResult, FileTransferCapable, Profile, RemoteDirEntry,
+    SessionHandle, TerminalSession, TransferCancellation, TransferProgress, TransportKind,
+    TunnelCapable, TunnelRule, TunnelSnapshot,
 };
 
-pub use config_import::SshConfigImporter;
+pub use config_import::{
+    parse_proxy_jump_spec, ImportWarning, ImportWarningSeverity, SshConfigImportEntry,
+    SshConfigImporter,
+};
 pub use connection::{SshConnection, SshShellSession};
 pub use host_key::{
     fingerprint_sha256, HostKeyVerifier, KnownHostVerdict, KnownHostsPolicy, KnownHostsStore,
@@ -40,6 +49,7 @@ pub struct SshProvider {
 
 struct SshProviderInner {
     connections: DashMap<uuid::Uuid, Arc<SshConnection>>,
+    sftp: DashMap<uuid::Uuid, Arc<sftp::SftpController>>,
     verifier: Arc<dyn HostKeyVerifier>,
 }
 
@@ -47,6 +57,7 @@ impl Default for SshProviderInner {
     fn default() -> Self {
         Self {
             connections: DashMap::new(),
+            sftp: DashMap::new(),
             verifier: Arc::new(StrictHostKeyVerifier),
         }
     }
@@ -61,6 +72,7 @@ impl SshProvider {
         Self {
             inner: Arc::new(SshProviderInner {
                 connections: DashMap::new(),
+                sftp: DashMap::new(),
                 verifier,
             }),
         }
@@ -92,7 +104,11 @@ impl ConnectionProvider for SshProvider {
             id: uuid::Uuid::new_v4(),
             profile_id: profile.id,
         };
-        self.inner.connections.insert(handle.id, Arc::new(conn));
+        let conn = Arc::new(conn);
+        self.inner.connections.insert(handle.id, conn.clone());
+        self.inner
+            .sftp
+            .insert(handle.id, Arc::new(sftp::SftpController::new(conn)));
         Ok(handle)
     }
 
@@ -137,7 +153,73 @@ impl TunnelCapable for SshProvider {
     }
 }
 
+#[async_trait]
+impl FileTransferCapable for SshProvider {
+    async fn list_remote_dir(
+        &self,
+        session: &SessionHandle,
+        path: &str,
+    ) -> CoreResult<Vec<RemoteDirEntry>> {
+        let ctrl = self.sftp(session)?;
+        ctrl.list_remote_dir(path).await
+    }
+
+    async fn download_file(
+        &self,
+        session: &SessionHandle,
+        remote_path: &str,
+        local_path: &Path,
+        on_progress: Option<&(dyn Fn(TransferProgress) + Send + Sync)>,
+        cancel: &TransferCancellation,
+    ) -> CoreResult<()> {
+        let ctrl = self.sftp(session)?;
+        ctrl.download_file(remote_path, local_path, on_progress, cancel)
+            .await
+    }
+
+    async fn upload_file(
+        &self,
+        session: &SessionHandle,
+        local_path: &Path,
+        remote_path: &str,
+        on_progress: Option<&(dyn Fn(TransferProgress) + Send + Sync)>,
+        cancel: &TransferCancellation,
+    ) -> CoreResult<()> {
+        let ctrl = self.sftp(session)?;
+        ctrl.upload_file(local_path, remote_path, on_progress, cancel)
+            .await
+    }
+
+    async fn mkdir(&self, session: &SessionHandle, remote_path: &str) -> CoreResult<()> {
+        let ctrl = self.sftp(session)?;
+        ctrl.mkdir(remote_path).await
+    }
+
+    async fn rename(
+        &self,
+        session: &SessionHandle,
+        from_remote: &str,
+        to_remote: &str,
+    ) -> CoreResult<()> {
+        let ctrl = self.sftp(session)?;
+        ctrl.rename(from_remote, to_remote).await
+    }
+
+    async fn remove(&self, session: &SessionHandle, remote_path: &str) -> CoreResult<()> {
+        let ctrl = self.sftp(session)?;
+        ctrl.remove(remote_path).await
+    }
+}
+
 impl SshProvider {
+    fn sftp(&self, session: &SessionHandle) -> CoreResult<Arc<sftp::SftpController>> {
+        self.inner
+            .sftp
+            .get(&session.id)
+            .ok_or_else(|| CoreError::Transport("unknown SSH session for SFTP".into()))
+            .map(|entry| entry.clone())
+    }
+
     pub fn validate_profile(profile: &Profile) -> CoreResult<()> {
         match &profile.transport {
             wheelterm_core::TransportConfig::Ssh(_) => Ok(()),
@@ -157,6 +239,14 @@ impl SshProvider {
 mod tests {
     use super::*;
     use wheelterm_core::{Profile, SshTransportConfig, TransportConfig};
+
+    #[test]
+    fn ssh_provider_implements_file_transfer() {
+        use std::any::type_name;
+        let provider = SshProvider::new();
+        let _cap: &dyn FileTransferCapable = &provider;
+        assert!(type_name::<SshProvider>().contains("SshProvider"));
+    }
 
     #[tokio::test]
     async fn ssh_provider_validate_profile() {

@@ -5,13 +5,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::RwLock;
-use russh::client::{self, connect, Config};
+use russh::client::{self, connect_stream, Config};
 use russh::keys::agent::client::AgentClient;
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::AbortHandle;
 use tracing::warn;
-use wheelterm_core::{CoreError, CoreResult, Profile, TransportConfig, TunnelRule, TunnelSnapshot};
+use wheelterm_core::{
+    CoreError, CoreResult, Profile, SshProxyHop, SshTransportConfig, TransportConfig, TunnelRule,
+    TunnelSnapshot,
+};
 
 use crate::handler::{RemoteForwardEntry, WheeltermSshHandler};
 use crate::host_key::{KnownHostVerdict, KnownHostsPolicy};
@@ -33,6 +36,9 @@ pub struct SshConnection {
     disconnected: Arc<AtomicBool>,
     shell_tasks: Arc<Mutex<Vec<AbortHandle>>>,
     open_shells: Arc<AtomicUsize>,
+    /// Bastion sessions kept alive while the target session is open.
+    pub(crate) jump_handles: Arc<Mutex<Vec<Arc<Mutex<ClientHandle>>>>>,
+    pub(crate) jump_tunnels: Arc<Mutex<Vec<TunnelManager>>>,
 }
 
 pub struct SshShellSession {
@@ -75,39 +81,46 @@ impl SshConnection {
 
         let remote_whitelist = Arc::new(RwLock::new(Vec::<RemoteForwardEntry>::new()));
         let disconnected = Arc::new(AtomicBool::new(false));
-        let last_verdict = Arc::new(RwLock::new(None));
+        let mut jump_handles: Vec<Arc<Mutex<ClientHandle>>> = Vec::new();
+        let jump_tunnels: Arc<Mutex<Vec<TunnelManager>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut upstream: Option<Arc<Mutex<ClientHandle>>> = None;
 
-        let handler = WheeltermSshHandler {
-            host: cfg.host.clone(),
-            port: cfg.port,
-            policy,
-            remote_whitelist: remote_whitelist.clone(),
-            last_verdict: last_verdict.clone(),
-            disconnected: disconnected.clone(),
-        };
-
-        let mut config = Config::default();
-        config.inactivity_timeout = Some(Duration::from_secs(300));
-        config.keepalive_interval = Some(KEEPALIVE_INTERVAL);
-        let config = Arc::new(config);
-        let addr = format!("{}:{}", cfg.host, cfg.port);
-        let handler_for_error = handler.clone();
-        let session = match connect(config, &addr, handler).await {
-            Ok(session) => session,
-            Err(e) => {
-                return Err(map_connect_error(
-                    &handler_for_error,
-                    &cfg.host,
-                    cfg.port,
-                    e,
-                ));
+        for hop in &cfg.proxy_jump {
+            if hop.host.trim().is_empty() {
+                return Err(CoreError::InvalidProfile("proxy jump host required".into()));
             }
+            let hop_cfg = hop_transport_config(hop, cfg);
+            let handle = if let Some(parent) = upstream {
+                connect_via_jump_tunnel(
+                    parent,
+                    &hop_cfg,
+                    policy.clone(),
+                    remote_whitelist.clone(),
+                    jump_tunnels.clone(),
+                )
+                .await?
+            } else {
+                connect_direct(&hop_cfg, policy.clone(), remote_whitelist.clone()).await?
+            };
+            upstream = Some(handle.clone());
+            jump_handles.push(handle);
+        }
+
+        let mut target_cfg = cfg.clone();
+        target_cfg.proxy_jump.clear();
+        let handle = if let Some(parent) = upstream {
+            connect_via_jump_tunnel(
+                parent,
+                &target_cfg,
+                policy,
+                remote_whitelist.clone(),
+                jump_tunnels.clone(),
+            )
+            .await?
+        } else {
+            connect_direct(&target_cfg, policy, remote_whitelist.clone()).await?
         };
 
-        let mut session = session;
-        authenticate(&mut session, cfg).await?;
-
-        let handle = Arc::new(Mutex::new(session));
         let mut tunnel_mgr = TunnelManager::new(handle.clone(), remote_whitelist.clone());
         tunnel_mgr.start_all(&cfg.tunnels).await?;
         let tunnels = Arc::new(Mutex::new(tunnel_mgr));
@@ -123,6 +136,8 @@ impl SshConnection {
             disconnected,
             shell_tasks: Arc::new(Mutex::new(Vec::new())),
             open_shells: Arc::new(AtomicUsize::new(0)),
+            jump_handles: Arc::new(Mutex::new(jump_handles)),
+            jump_tunnels,
         })
     }
 
@@ -153,6 +168,16 @@ impl SshConnection {
             .await
             .disconnect(russh::Disconnect::ByApplication, "", "")
             .await;
+        for mut mgr in self.jump_tunnels.lock().await.drain(..) {
+            let _ = mgr.close_all().await;
+        }
+        for jump in self.jump_handles.lock().await.drain(..).rev() {
+            let _ = jump
+                .lock()
+                .await
+                .disconnect(russh::Disconnect::ByApplication, "", "")
+                .await;
+        }
         self.disconnected.store(true, Ordering::Release);
         Ok(())
     }
@@ -362,6 +387,100 @@ async fn authenticate(
     Err(CoreError::Transport(
         "no SSH authentication method configured".into(),
     ))
+}
+
+fn hop_transport_config(hop: &SshProxyHop, base: &SshTransportConfig) -> SshTransportConfig {
+    SshTransportConfig {
+        host: hop.host.clone(),
+        port: hop.port,
+        username: hop
+            .username
+            .clone()
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| base.username.clone()),
+        password: base.password.clone(),
+        password_secret_ref: base.password_secret_ref.clone(),
+        private_key_path: base.private_key_path.clone(),
+        private_key_passphrase: base.private_key_passphrase.clone(),
+        private_key_passphrase_secret_ref: base.private_key_passphrase_secret_ref.clone(),
+        tunnels: Vec::new(),
+        strict_host_key_checking: base.strict_host_key_checking,
+        agent_forwarding: false,
+        use_ssh_agent: base.use_ssh_agent,
+        proxy_jump: Vec::new(),
+    }
+}
+
+async fn connect_direct(
+    cfg: &SshTransportConfig,
+    policy: KnownHostsPolicy,
+    remote_whitelist: Arc<RwLock<Vec<RemoteForwardEntry>>>,
+) -> CoreResult<Arc<Mutex<ClientHandle>>> {
+    connect_direct_to(&cfg.host, cfg.port, cfg, policy, remote_whitelist).await
+}
+
+async fn connect_via_jump_tunnel(
+    upstream: Arc<Mutex<ClientHandle>>,
+    cfg: &SshTransportConfig,
+    policy: KnownHostsPolicy,
+    remote_whitelist: Arc<RwLock<Vec<RemoteForwardEntry>>>,
+    _jump_tunnels: Arc<Mutex<Vec<TunnelManager>>>,
+) -> CoreResult<Arc<Mutex<ClientHandle>>> {
+    let channel = {
+        let handle = upstream.lock().await;
+        handle
+            .channel_open_direct_tcpip(&cfg.host, cfg.port as u32, "127.0.0.1", 0)
+            .await
+            .map_err(|e| CoreError::Transport(format!("proxy jump direct-tcpip: {e}")))?
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let stream = channel.into_stream();
+    connect_direct_over_stream(stream, cfg, policy, remote_whitelist).await
+}
+
+async fn connect_direct_to(
+    tcp_host: &str,
+    tcp_port: u16,
+    cfg: &SshTransportConfig,
+    policy: KnownHostsPolicy,
+    remote_whitelist: Arc<RwLock<Vec<RemoteForwardEntry>>>,
+) -> CoreResult<Arc<Mutex<ClientHandle>>> {
+    let addr = format!("{tcp_host}:{tcp_port}");
+    let stream = tokio::net::TcpStream::connect(&addr)
+        .await
+        .map_err(|e| CoreError::Transport(format!("tcp connect {addr}: {e}")))?;
+    connect_direct_over_stream(stream, cfg, policy, remote_whitelist).await
+}
+
+async fn connect_direct_over_stream<S>(
+    stream: S,
+    cfg: &SshTransportConfig,
+    policy: KnownHostsPolicy,
+    remote_whitelist: Arc<RwLock<Vec<RemoteForwardEntry>>>,
+) -> CoreResult<Arc<Mutex<ClientHandle>>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let disconnected = Arc::new(AtomicBool::new(false));
+    let last_verdict = Arc::new(RwLock::new(None));
+    let handler = WheeltermSshHandler {
+        host: cfg.host.clone(),
+        port: cfg.port,
+        policy,
+        remote_whitelist,
+        last_verdict: last_verdict.clone(),
+        disconnected: disconnected.clone(),
+    };
+    let mut config = Config::default();
+    config.inactivity_timeout = Some(Duration::from_secs(300));
+    config.keepalive_interval = Some(KEEPALIVE_INTERVAL);
+    let config = Arc::new(config);
+    let handler_for_error = handler.clone();
+    let mut session = connect_stream(config, stream, handler)
+        .await
+        .map_err(|e| map_connect_error(&handler_for_error, &cfg.host, cfg.port, e))?;
+    authenticate(&mut session, cfg).await?;
+    Ok(Arc::new(Mutex::new(session)))
 }
 
 async fn try_publickey(
