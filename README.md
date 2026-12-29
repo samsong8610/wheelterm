@@ -73,11 +73,36 @@ cargo check --workspace
 cargo run -p wheelterm-app --features gui
 ```
 
+### WSL2 / 跨平台构建（摘要）
+
+在 **WSL2** 中构建 **Linux GUI**（WSLg）需安装完整图形栈依赖，例如：
+
+```bash
+sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+  pkg-config cmake build-essential libfontconfig1-dev libfreetype6-dev \
+  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+  libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libegl1-mesa-dev \
+  libvulkan-dev mesa-vulkan-drivers
+cargo check -p wheelterm-app --features gui
+```
+
+| 目标 | 要点 |
+|------|------|
+| WSL2 → Linux GUI | WSLg 下 `cargo run -p wheelterm-app --features gui` |
+| WSL2 → Windows MSVC | `cargo install cargo-xwin` 后 `cargo xwin build ... --target x86_64-pc-windows-msvc`（**勿用** `windows-gnu`） |
+| WSL2 → Linux ARM64 | headless：`aarch64-unknown-linux-gnu` + 交叉 linker；GUI 需 ARM sysroot 或真机 |
+| macOS | Metal + Apple SDK；请用 macOS 真机或 GitHub `macos-latest`（WSL2 无法链接） |
+
+完整步骤、对照命令与发布流水线见 **[`docs/BUILD-WSL2.md`](docs/BUILD-WSL2.md)**。手动三端发行构建：GitHub Actions **Release Build**（`workflow_dispatch`，`.github/workflows/release-build.yml`）。
+
 ## 文档
 
 - [产品需求 PRD](docs/PRD.md)
 - [架构说明](docs/ARCHITECTURE.md)
 - [路线图](docs/ROADMAP.md)
+- [WSL2 / 跨平台构建](docs/BUILD-WSL2.md)
+- [发布检查清单](docs/RELEASE-CHECKLIST.md)
+- [ADR 0002 插件架构](docs/adr/0002-plugin-architecture.md)
 
 ## 许可证
 

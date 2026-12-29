@@ -65,14 +65,13 @@ impl LockScreenController {
     pub fn try_unlock(
         &mut self,
         password: &str,
-        verify: impl FnOnce(&str) -> bool,
         vault: Option<&EncryptedVaultSecretStore>,
     ) -> bool {
-        if !verify(password) {
+        let Some(v) = vault else {
             return false;
-        }
-        if let Some(v) = vault {
-            let _ = v.unlock(password);
+        };
+        if v.unlock(password).is_err() {
+            return false;
         }
         self.locked = false;
         self.touch_activity();
@@ -96,7 +95,7 @@ mod tests {
         lock.lock_manual(Some(&vault));
         assert!(lock.is_locked());
         assert!(!vault.is_unlocked());
-        assert!(lock.try_unlock("secret", |_| true, Some(&vault)));
+        assert!(lock.try_unlock("secret", Some(&vault)));
         assert!(!lock.is_locked());
         assert!(vault.is_unlocked());
     }
@@ -113,9 +112,13 @@ mod tests {
 
     #[test]
     fn bad_password_keeps_locked() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("vault.json");
+        let vault = EncryptedVaultSecretStore::new(path, VaultConfig::default());
+        vault.create_with_password("ok").unwrap();
         let mut lock = LockScreenController::new(LockScreenConfig::default());
-        lock.lock_manual(None);
-        assert!(!lock.try_unlock("wrong", |p| p == "ok", None));
+        lock.lock_manual(Some(&vault));
+        assert!(!lock.try_unlock("wrong", Some(&vault)));
         assert!(lock.is_locked());
     }
 }

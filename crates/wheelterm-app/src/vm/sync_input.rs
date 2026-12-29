@@ -14,10 +14,20 @@ pub struct SyncIndicator {
     pub member_count: usize,
 }
 
+fn label_tag(label: &str) -> String {
+    label
+        .trim()
+        .split(" #")
+        .next()
+        .unwrap_or(label)
+        .to_ascii_lowercase()
+}
+
 #[derive(Debug, Default)]
 pub struct SyncInputRegistry {
     groups: HashMap<SyncGroupId, HashSet<TabId>>,
     tab_to_group: HashMap<TabId, SyncGroupId>,
+    tab_labels: HashMap<TabId, String>,
     enabled_groups: HashSet<SyncGroupId>,
     focused_tab: Option<TabId>,
 }
@@ -25,6 +35,20 @@ pub struct SyncInputRegistry {
 impl SyncInputRegistry {
     pub fn focus_tab(&mut self, tab_id: TabId) {
         self.focused_tab = Some(tab_id);
+    }
+
+    /// Attach a newly opened tab without reshaping existing sync groups.
+    pub fn register_new_tab(&mut self, tab_id: TabId) {
+        if self.tab_to_group.contains_key(&tab_id) {
+            return;
+        }
+        if let Some(focused) = self.focused_tab {
+            if let Some(group) = self.tab_to_group.get(&focused).copied() {
+                self.add_tab_to_group(tab_id, group);
+                return;
+            }
+        }
+        self.create_group_for_tabs(&[tab_id]);
     }
 
     pub fn create_group_for_tabs(&mut self, tabs: &[TabId]) -> SyncGroupId {
@@ -53,7 +77,33 @@ impl SyncInputRegistry {
         self.tab_to_group.insert(tab_id, group_id);
     }
 
+    /// Incrementally add a tab; joins an existing group when the dock title tag matches.
+    pub fn add_tab_by_label(&mut self, tab_id: TabId, label: &str) -> SyncGroupId {
+        self.tab_labels.insert(tab_id, label_tag(label));
+        if let Some(&group) = self.tab_to_group.get(&tab_id) {
+            return group;
+        }
+        let want = label_tag(label);
+        for (peer, peer_label) in &self.tab_labels {
+            if peer == &tab_id {
+                continue;
+            }
+            if peer_label == &want {
+                if let Some(group) = self.tab_to_group.get(peer).copied() {
+                    self.add_tab_to_group(tab_id, group);
+                    return group;
+                }
+            }
+        }
+        self.create_group_for_tabs(&[tab_id])
+    }
+
+    pub fn set_tab_label(&mut self, tab_id: TabId, label: &str) {
+        self.tab_labels.insert(tab_id, label_tag(label));
+    }
+
     pub fn remove_tab(&mut self, tab_id: TabId) {
+        self.tab_labels.remove(&tab_id);
         if let Some(group) = self.tab_to_group.remove(&tab_id) {
             if let Some(g) = self.groups.get_mut(&group) {
                 g.remove(&tab_id);
@@ -196,6 +246,26 @@ mod tests {
         sync.set_sync_enabled(group, false);
         let slots = sync.broadcast_slots(t1, &tab_slots);
         assert_eq!(slots, vec![0]);
+    }
+
+    #[test]
+    fn new_tab_does_not_reset_existing_group() {
+        let pid = Uuid::new_v4();
+        let mut dock = DockSessionRegistry::default();
+        let t1 = dock.open_tab(pid, "web");
+        let t2 = dock.open_tab(pid, "db");
+        let mut sync = SyncInputRegistry::default();
+        sync.add_tab_by_label(t1, "web");
+        let g1 = sync.tab_to_group[&t1];
+        sync.add_tab_by_label(t2, "db");
+        let g2 = sync.tab_to_group[&t2];
+        sync.set_sync_enabled(g1, true);
+        sync.focus_tab(t1);
+        let t3 = dock.open_tab(pid, "web");
+        sync.add_tab_by_label(t3, "web");
+        assert_eq!(sync.tab_to_group.get(&t3), Some(&g1));
+        assert_ne!(sync.tab_to_group.get(&t2), Some(&g1));
+        assert_eq!(sync.tab_to_group.get(&t2), Some(&g2));
     }
 
     #[test]

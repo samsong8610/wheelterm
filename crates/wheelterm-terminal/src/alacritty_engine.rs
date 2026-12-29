@@ -163,6 +163,13 @@ impl AlacrittyTerminalEngine {
         self.scrollback_limit
     }
 
+    /// Drop scrollback lines when history exceeds `max_lines` (used for inactive tabs).
+    pub fn enforce_scrollback_cap(&mut self, max_lines: usize) {
+        if self.history_line_count() > max_lines {
+            self.term.grid_mut().clear_history();
+        }
+    }
+
     pub fn history_line_count(&self) -> usize {
         self.term.history_size()
     }
