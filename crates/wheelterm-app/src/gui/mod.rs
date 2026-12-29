@@ -26,8 +26,8 @@ use gpui_kit::component::dock::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, rgb, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Keystroke,
-    Window, WindowOptions,
+    div, px, rgb, size, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Keystroke, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use lock_screen_ui::LockScreenUi;
 use modals::ModalLayer;
@@ -54,14 +54,54 @@ use crate::vm::{
 
 pub use bridge::SessionBridge as Bridge;
 
+fn wheelterm_data_dir() -> std::path::PathBuf {
+    dirs::data_local_dir()
+        .or_else(dirs::data_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("wheelterm")
+}
+
 pub fn run() {
-    gpui_kit::application().run(|cx: &mut App| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| AppState::new(window, cx))
-        })
-        .detach();
-    });
+    tracing::info!("entering gui::run");
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx: &mut App| {
+            tracing::info!("gpui application launched, calling gpui_kit::init");
+            gpui_kit::init(cx);
+
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::centered(
+                    None,
+                    size(px(1280.0), px(800.0)),
+                    cx,
+                )),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(SharedString::from("WheelTerm")),
+                    ..Default::default()
+                }),
+                focus: true,
+                show: true,
+                ..Default::default()
+            };
+
+            tracing::info!("requesting main window open");
+            let open = gpui_kit::open_window(options, cx, |window, cx| {
+                tracing::info!("open_window build closure: constructing AppState");
+                cx.new(|cx| AppState::new(window, cx))
+            });
+            cx.spawn(async move |cx| match open.await {
+                Ok((handle, _view)) => {
+                    tracing::info!(?handle, "main window opened successfully");
+                }
+                Err(err) => {
+                    tracing::error!(error = %err, "failed to open main window; quitting application");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+            cx.activate(true);
+            tracing::info!("application activated, event loop running");
+        });
 }
 
 pub struct AppState {
@@ -93,14 +133,17 @@ pub struct AppState {
     active_profile: Option<ProfileId>,
     status: String,
     pending_host_connect: Option<(Profile, ProfileId, usize)>,
+    profiles_bootstrap_pending: bool,
 }
 
 impl AppState {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let data_dir = dirs::data_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("wheelterm");
-        let _ = std::fs::create_dir_all(&data_dir);
+        tracing::info!("AppState::new begin");
+        let data_dir = wheelterm_data_dir();
+        tracing::info!(path = %data_dir.display(), "using wheelterm data directory");
+        if let Err(err) = std::fs::create_dir_all(&data_dir) {
+            tracing::warn!(error = %err, "could not create data directory");
+        }
         let db_path = data_dir.join("profiles.db");
         let profile_store = SqliteProfileStore::open(&db_path)
             .unwrap_or_else(|_| SqliteProfileStore::memory_stub());
@@ -205,6 +248,7 @@ impl AppState {
             active_profile: None,
             status,
             pending_host_connect: None,
+            profiles_bootstrap_pending: true,
         };
         if state
             .layout_restore
@@ -212,8 +256,8 @@ impl AppState {
         {
             state.status = "Restored layout — reconnect open profiles from sidebar".into();
         }
-        state.reload_profiles(window, cx);
         state.spawn_bridge(window, cx);
+        tracing::info!("AppState::new complete (profile load deferred to first frame)");
         state
     }
 
@@ -226,12 +270,26 @@ impl AppState {
     }
 
     fn reload_profiles(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let rt = tokio::runtime::Runtime::new().ok();
-        if let Some(rt) = rt {
-            if let Ok((groups, profiles)) = rt.block_on(self.profile_service.load_tree_source()) {
+        let rt = match tokio::runtime::Runtime::new() {
+            Ok(rt) => rt,
+            Err(err) => {
+                tracing::error!(error = %err, "failed to create tokio runtime for profile load");
+                return;
+            }
+        };
+        match rt.block_on(self.profile_service.load_tree_source()) {
+            Ok((groups, profiles)) => {
                 self.profiles = profiles.iter().map(|p| (p.id, p.clone())).collect();
                 let tree = SessionTreeModel::rebuild(&groups, &profiles);
                 self.sidebar.update(cx, |s, _| s.set_tree(tree));
+                tracing::info!(
+                    profile_count = profiles.len(),
+                    group_count = groups.len(),
+                    "profiles loaded from store"
+                );
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "failed to load profiles from store");
             }
         }
     }
@@ -1052,6 +1110,11 @@ impl AppState {
 
 impl Render for AppState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.profiles_bootstrap_pending {
+            self.profiles_bootstrap_pending = false;
+            tracing::info!("first frame: bootstrapping profiles");
+            self.reload_profiles(window, cx);
+        }
         for ev in self.bridge.drain_events() {
             self.on_bridge_event(ev, cx);
         }
