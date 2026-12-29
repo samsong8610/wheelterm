@@ -66,16 +66,37 @@ impl LockScreenController {
         &mut self,
         password: &str,
         vault: Option<&EncryptedVaultSecretStore>,
-    ) -> bool {
+        keyring_only: bool,
+    ) -> LockUnlockOutcome {
+        if keyring_only {
+            self.locked = false;
+            self.touch_activity();
+            return LockUnlockOutcome::KeyringOnlyDegraded;
+        }
         let Some(v) = vault else {
-            return false;
+            return LockUnlockOutcome::NoVault;
         };
         if v.unlock(password).is_err() {
-            return false;
+            return LockUnlockOutcome::WrongPassword;
         }
         self.locked = false;
         self.touch_activity();
-        true
+        LockUnlockOutcome::Unlocked
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockUnlockOutcome {
+    Unlocked,
+    WrongPassword,
+    /// App locked while only system keyring is used (no encrypted vault file).
+    KeyringOnlyDegraded,
+    NoVault,
+}
+
+impl LockUnlockOutcome {
+    pub fn is_success(&self) -> bool {
+        matches!(self, Self::Unlocked | Self::KeyringOnlyDegraded)
     }
 }
 
@@ -95,7 +116,10 @@ mod tests {
         lock.lock_manual(Some(&vault));
         assert!(lock.is_locked());
         assert!(!vault.is_unlocked());
-        assert!(lock.try_unlock("secret", Some(&vault)));
+        assert_eq!(
+            lock.try_unlock("secret", Some(&vault), false),
+            LockUnlockOutcome::Unlocked
+        );
         assert!(!lock.is_locked());
         assert!(vault.is_unlocked());
     }
@@ -118,7 +142,21 @@ mod tests {
         vault.create_with_password("ok").unwrap();
         let mut lock = LockScreenController::new(LockScreenConfig::default());
         lock.lock_manual(Some(&vault));
-        assert!(!lock.try_unlock("wrong", Some(&vault)));
+        assert_eq!(
+            lock.try_unlock("wrong", Some(&vault), false),
+            LockUnlockOutcome::WrongPassword
+        );
         assert!(lock.is_locked());
+    }
+
+    #[test]
+    fn keyring_only_unlock_is_degraded_without_vault() {
+        let mut lock = LockScreenController::new(LockScreenConfig::default());
+        lock.lock_manual(None);
+        assert_eq!(
+            lock.try_unlock("", None, true),
+            LockUnlockOutcome::KeyringOnlyDegraded
+        );
+        assert!(!lock.is_locked());
     }
 }

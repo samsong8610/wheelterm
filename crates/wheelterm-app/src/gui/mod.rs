@@ -11,6 +11,8 @@ mod ssh_import_modal;
 mod terminal_view;
 mod transport_forms;
 mod tunnel_dock;
+mod vault_change_password_ui;
+mod vault_setup_ui;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -34,16 +36,20 @@ use session_sidebar::{SessionSidebar, SidebarAction};
 use transport_forms::{TransportFormKind, TransportFormMode, TransportProfileFormPanel};
 use tunnel_dock::{TunnelDockPanel, TunnelPanelAction};
 use uuid::Uuid;
+use vault_change_password_ui::VaultChangePasswordUi;
+use vault_setup_ui::VaultSetupUi;
 use wheelterm_core::{Profile, ProfileId, TransportConfig};
 use wheelterm_storage::{KeyringSecretStore, SqliteProfileStore};
 use wheelterm_terminal::TerminalEngine;
 
 use crate::vm::{
-    connect_and_open_terminal, local_shell_draft_from_profile, registry_with_transports,
+    change_vault_password_validated, connect_and_open_terminal,
+    create_vault_with_validated_password, local_shell_draft_from_profile, registry_with_transports,
     serial_draft_from_profile, CommandPalette, ConnectionFlowController, HostKeyConfirmController,
-    HostKeyModal, LayoutRestoreController, LockScreenConfig, LockScreenController, PaletteAction,
-    ProfileEditorService, ReconnectPolicy, SessionIntent, SessionPlan, SessionTreeModel, SplitAxis,
-    SshAuthMethod, SshProfileDraft, SyncInputRegistry, TabId, TabRenderCoordinator,
+    HostKeyModal, LayoutRestoreController, LocalVaultChoice, LockScreenConfig,
+    LockScreenController, LockUnlockOutcome, PaletteAction, ProfileEditorService, ReconnectPolicy,
+    SessionIntent, SessionPlan, SessionTreeModel, SplitAxis, SshAuthMethod, SshProfileDraft,
+    SyncInputRegistry, TabId, TabRenderCoordinator, VaultGateState, VaultOperationError,
 };
 
 pub use bridge::SessionBridge as Bridge;
@@ -77,7 +83,10 @@ pub struct AppState {
     command_palette: CommandPalette,
     lock_screen: LockScreenController,
     vault: Option<EncryptedVaultSecretStore>,
+    vault_gate: VaultGateState,
     lock_ui: Entity<LockScreenUi>,
+    vault_setup_ui: Entity<VaultSetupUi>,
+    change_password_ui: Entity<VaultChangePasswordUi>,
     tab_render: TabRenderCoordinator,
     layout_restore: LayoutRestoreController,
     session_logger: Arc<SessionLoggerMiddleware>,
@@ -136,14 +145,36 @@ impl AppState {
         }
 
         let vault_path = data_dir.join("secrets.vault.json");
-        let vault = {
-            let store = EncryptedVaultSecretStore::new(&vault_path, VaultConfig::default());
-            if !vault_path.exists() {
-                let _ = store.create_with_password("wheelterm");
-            }
-            Some(store)
+        let vault_gate = VaultGateState::detect(&vault_path);
+        let vault = match vault_gate.choice {
+            LocalVaultChoice::KeyringOnly => None,
+            _ => Some(EncryptedVaultSecretStore::new(
+                &vault_path,
+                VaultConfig::default(),
+            )),
         };
         let lock_ui = cx.new(|cx| LockScreenUi::new(window, cx));
+        let vault_setup_ui = cx.new(|cx| VaultSetupUi::new(window, cx));
+        let change_password_ui = cx.new(|cx| VaultChangePasswordUi::new(window, cx));
+
+        let mut lock_screen = LockScreenController::new(LockScreenConfig::default());
+        if vault_gate.vault_file_exists {
+            if let Some(ref store) = vault {
+                lock_screen.lock_manual(Some(store));
+            }
+        }
+        let keyring_only = vault_gate.keyring_only();
+        lock_ui.update(cx, |ui, _| ui.keyring_only = keyring_only);
+
+        let status = if vault_gate.needs_initial_setup() {
+            String::from("请初始化本地保险库主密码，或选择仅使用系统 Keyring")
+        } else if vault_gate.vault_file_exists {
+            String::from("请输入保险库主密码以解锁")
+        } else if keyring_only {
+            String::from("Ready — 仅系统 Keyring（未创建本地加密保险库）")
+        } else {
+            String::from("Ready")
+        };
 
         let mut state = Self {
             focus: cx.focus_handle(),
@@ -162,14 +193,17 @@ impl AppState {
             tab_slots: HashMap::new(),
             sync_input: Arc::new(Mutex::new(SyncInputRegistry::default())),
             command_palette: CommandPalette::with_defaults(),
-            lock_screen: LockScreenController::new(LockScreenConfig::default()),
+            lock_screen,
             vault,
+            vault_gate,
             lock_ui,
+            vault_setup_ui,
+            change_password_ui,
             tab_render: TabRenderCoordinator::default(),
             layout_restore,
             session_logger,
             active_profile: None,
-            status: String::from("Ready — default vault password is `wheelterm` until changed"),
+            status,
             pending_host_connect: None,
         };
         if state
@@ -507,7 +541,23 @@ impl AppState {
                 }
             }
             PaletteAction::LockScreen => {
+                self.lock_ui.update(cx, |ui, _| {
+                    ui.keyring_only = self.vault_gate.keyring_only();
+                });
                 self.lock_screen.lock_manual(self.vault.as_ref());
+                if self.vault_gate.keyring_only() {
+                    self.status = "已锁定（仅 Keyring 模式 — 无本地加密保险库）".into();
+                }
+                cx.notify();
+            }
+            PaletteAction::ChangeVaultPassword => {
+                if self.vault_gate.keyring_only() || !self.vault_gate.vault_file_exists {
+                    self.status = "未启用本地保险库，无法修改主密码".into();
+                } else if self.vault.as_ref().is_none_or(|v| !v.is_unlocked()) {
+                    self.status = "请先解锁保险库再修改主密码".into();
+                } else {
+                    self.change_password_ui.update(cx, |ui, _| ui.open_modal());
+                }
                 cx.notify();
             }
             PaletteAction::StartSessionLog => {
@@ -756,7 +806,10 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.lock_screen.is_locked() {
+        if self.vault_gate.needs_initial_setup() {
+            return;
+        }
+        if self.lock_screen.is_locked() || self.vault_startup_unlock_pending() {
             if keystroke.key == "enter" || keystroke.key == "escape" {
                 if keystroke.key == "enter" {
                     self.attempt_unlock(window, cx);
@@ -836,14 +889,117 @@ impl AppState {
         if password.is_empty() {
             return;
         }
-        let ok = self.lock_screen.try_unlock(&password, self.vault.as_ref());
-        if ok {
+        let outcome = self.lock_screen.try_unlock(
+            &password,
+            self.vault.as_ref(),
+            self.vault_gate.keyring_only(),
+        );
+        if outcome.is_success() {
             self.lock_ui.update(cx, |ui, _| ui.error_message.clear());
-            self.status = "Unlocked".into();
-        } else {
+            self.status = match outcome {
+                LockUnlockOutcome::KeyringOnlyDegraded => "已解锁（仅 Keyring 模式）".into(),
+                _ => "保险库已解锁".into(),
+            };
+        } else if matches!(outcome, LockUnlockOutcome::WrongPassword) {
             self.lock_ui.update(cx, |ui, _| {
                 ui.error_message = "主密码错误，请重试".into();
             });
+        }
+        cx.notify();
+    }
+
+    fn vault_startup_unlock_pending(&self) -> bool {
+        self.vault_gate.vault_file_exists
+            && self.vault.as_ref().is_some_and(|v| !v.is_unlocked())
+            && !self.lock_screen.is_locked()
+    }
+
+    fn poll_vault_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.vault_gate.needs_initial_setup() {
+            return;
+        }
+        let (submit, skip) = self
+            .vault_setup_ui
+            .update(cx, |ui, _| (ui.submit_pending, ui.skip_keyring_pending));
+        if skip {
+            self.vault_setup_ui.update(cx, |ui, _| {
+                ui.skip_keyring_pending = false;
+            });
+            self.vault_gate.apply_keyring_only_skip();
+            self.vault = None;
+            self.lock_ui.update(cx, |ui, _| ui.keyring_only = true);
+            self.status = "已跳过本地保险库 — 仅使用系统 Keyring".into();
+            cx.notify();
+            return;
+        }
+        if !submit {
+            return;
+        }
+        self.vault_setup_ui
+            .update(cx, |ui, _| ui.submit_pending = false);
+        let (password, confirm) = self
+            .vault_setup_ui
+            .update(cx, |ui, cx| ui.take_passwords(window, cx));
+        let Some(store) = self.vault.as_ref() else {
+            return;
+        };
+        match create_vault_with_validated_password(store, &password, &confirm) {
+            Ok(()) => {
+                self.vault_gate.apply_vault_created();
+                self.vault_setup_ui
+                    .update(cx, |ui, _| ui.error_message.clear());
+                self.lock_screen = LockScreenController::new(LockScreenConfig::default());
+                self.status = "本地保险库已创建并解锁".into();
+            }
+            Err(VaultOperationError::Validation(issue)) => {
+                self.vault_setup_ui.update(cx, |ui, _| {
+                    ui.error_message = issue.user_message().into();
+                });
+            }
+            Err(VaultOperationError::Storage(msg)) => {
+                self.vault_setup_ui.update(cx, |ui, _| {
+                    ui.error_message = format!("创建保险库失败: {msg}");
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn poll_change_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (submit, cancel) = self
+            .change_password_ui
+            .update(cx, |ui, _| (ui.submit_pending, ui.cancel_pending));
+        if cancel {
+            self.change_password_ui.update(cx, |ui, _| ui.close_modal());
+            cx.notify();
+            return;
+        }
+        if !submit {
+            return;
+        }
+        self.change_password_ui
+            .update(cx, |ui, _| ui.submit_pending = false);
+        let (current, new_pw, confirm) = self
+            .change_password_ui
+            .update(cx, |ui, cx| ui.take_fields(window, cx));
+        let Some(store) = self.vault.as_ref() else {
+            return;
+        };
+        match change_vault_password_validated(store, &current, &new_pw, &confirm) {
+            Ok(()) => {
+                self.change_password_ui.update(cx, |ui, _| ui.close_modal());
+                self.status = "保险库主密码已更新".into();
+            }
+            Err(VaultOperationError::Validation(issue)) => {
+                self.change_password_ui.update(cx, |ui, _| {
+                    ui.error_message = issue.user_message().into();
+                });
+            }
+            Err(VaultOperationError::Storage(msg)) => {
+                self.change_password_ui.update(cx, |ui, _| {
+                    ui.error_message = format!("修改失败: {msg}");
+                });
+            }
         }
         cx.notify();
     }
@@ -905,6 +1061,8 @@ impl Render for AppState {
         self.poll_tunnel_panel(cx);
         self.sync_paste_modal(cx);
         self.poll_modals(cx);
+        self.poll_vault_setup(window, cx);
+        self.poll_change_password(window, cx);
         self.poll_lock_ui(window, cx);
         self.apply_tab_render_policies(cx);
         self.lock_screen.touch_activity();
@@ -912,10 +1070,18 @@ impl Render for AppState {
             cx.notify();
         }
 
-        let lock_overlay = self.lock_screen.is_locked().then(|| {
+        let setup_overlay = self.vault_gate.needs_initial_setup().then(|| {
+            self.vault_setup_ui
+                .update(cx, |ui, cx| ui.render_overlay(window, cx))
+        });
+        let show_lock = self.lock_screen.is_locked() || self.vault_startup_unlock_pending();
+        let lock_overlay = show_lock.then(|| {
             self.lock_ui
                 .update(cx, |ui, cx| ui.render_overlay(window, cx))
         });
+        let change_password_modal = self
+            .change_password_ui
+            .update(cx, |ui, cx| ui.render_modal(window, cx));
 
         let host_modal = (!matches!(self.modals.host_key, HostKeyModal::None))
             .then(|| self.modals.render_host_key(cx))
@@ -991,7 +1157,14 @@ impl Render for AppState {
                             .id("lock-screen")
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.lock_ui.update(cx, |ui, _| {
+                                    ui.keyring_only = this.vault_gate.keyring_only();
+                                });
                                 this.lock_screen.lock_manual(this.vault.as_ref());
+                                if this.vault_gate.keyring_only() {
+                                    this.status =
+                                        "已锁定（仅 Keyring 模式 — 无本地加密保险库）".into();
+                                }
                                 cx.notify();
                             }))
                             .child("Lock"),
@@ -1003,7 +1176,9 @@ impl Render for AppState {
                 command_palette_ui::render_command_palette(&self.command_palette),
                 |el, palette| el.child(palette),
             )
+            .when_some(setup_overlay, |el, overlay| el.child(overlay))
             .when_some(lock_overlay, |el, overlay| el.child(overlay))
+            .when_some(change_password_modal, |el, m| el.child(m))
     }
 }
 

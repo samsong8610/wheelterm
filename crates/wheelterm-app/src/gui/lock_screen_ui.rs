@@ -8,6 +8,8 @@ pub struct LockScreenUi {
     pub password_input: Entity<InputState>,
     pub error_message: String,
     pub submit_pending: bool,
+    /// When true, show that lock does not re-encrypt a local vault (keyring-only mode).
+    pub keyring_only: bool,
 }
 
 impl LockScreenUi {
@@ -16,6 +18,7 @@ impl LockScreenUi {
             password_input: cx.new(|cx| InputState::new(window, cx)),
             error_message: String::new(),
             submit_pending: false,
+            keyring_only: false,
         }
     }
 
@@ -33,6 +36,7 @@ impl LockScreenUi {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let err = self.error_message.clone();
+        let keyring_only = self.keyring_only;
         div()
             .absolute()
             .size_full()
@@ -47,16 +51,30 @@ impl LockScreenUi {
                 div()
                     .text_color(rgb(0xffffff))
                     .text_size(px(18.))
-                    .child("WheelTerm 已锁定"),
+                    .child(if keyring_only {
+                        "WheelTerm 已锁定（仅 Keyring 模式）"
+                    } else {
+                        "WheelTerm 已锁定"
+                    }),
             )
+            .when(keyring_only, |el| {
+                el.child(
+                    div()
+                        .text_color(rgb(0xaaaaaa))
+                        .text_size(px(13.))
+                        .child("未启用本地加密保险库；锁屏仅隐藏界面，密钥仍由系统 Keyring 保管"),
+                )
+            })
             .child(
                 div()
                     .w(px(320.))
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().text_color(rgb(0xcccccc)).child("主密码"))
-                    .child(Input::new(&self.password_input))
+                    .when(!keyring_only, |el| {
+                        el.child(div().text_color(rgb(0xcccccc)).child("主密码"))
+                            .child(Input::new(&self.password_input))
+                    })
                     .when(!err.is_empty(), |el| {
                         el.child(div().text_color(rgb(0xff6666)).child(err))
                     }),
@@ -73,7 +91,11 @@ impl LockScreenUi {
                         this.submit_pending = true;
                         cx.notify();
                     }))
-                    .child("解锁 (Enter)"),
+                    .child(if keyring_only {
+                        "解锁 (Enter)"
+                    } else {
+                        "解锁 (Enter)"
+                    }),
             )
     }
 }
