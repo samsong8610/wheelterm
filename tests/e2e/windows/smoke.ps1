@@ -304,12 +304,17 @@ try {
         Get-ChildItem -LiteralPath $crashDir -File -ErrorAction SilentlyContinue | Remove-Item -Force
     }
 
-    $guiEnv = @{}
+    $startGui = @{
+        FilePath           = $sandboxExe
+        WorkingDirectory   = $sandbox
+        PassThru           = $true
+        WindowStyle        = 'Normal'
+    }
     if ($env:GPUI_DISABLE_DIRECT_COMPOSITION) {
-        $guiEnv['GPUI_DISABLE_DIRECT_COMPOSITION'] = $env:GPUI_DISABLE_DIRECT_COMPOSITION
+        $startGui['Environment'] = @{ GPUI_DISABLE_DIRECT_COMPOSITION = $env:GPUI_DISABLE_DIRECT_COMPOSITION }
     }
 
-    $proc = Start-Process -FilePath $sandboxExe -WorkingDirectory $sandbox -PassThru -WindowStyle Normal
+    $proc = Start-Process @startGui
     $deadline = (Get-Date).AddSeconds(25)
     $e2e05Ok = $false
     $e2e05Detail = ''
