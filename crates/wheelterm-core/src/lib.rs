@@ -18,7 +18,7 @@ pub use session::{SessionHandle, SessionId, SessionMiddleware, TerminalSession};
 pub use transport::{
     FlowControl, Parity, SerialTransportConfig, SshTransportConfig, StopBits, TransportConfig,
 };
-pub use tunnel::{DynamicTunnel, LocalTunnel, RemoteTunnel, TunnelRule};
+pub use tunnel::{DynamicTunnel, LocalTunnel, RemoteTunnel, TunnelRule, TunnelSnapshot};
 
 #[cfg(test)]
 mod unit_tests;
