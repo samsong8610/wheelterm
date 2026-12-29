@@ -2,19 +2,20 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use wheelterm_core::ProfileId;
 
 pub type TabId = Uuid;
 pub type ConnectionKey = ProfileId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SplitAxis {
     Horizontal,
     Vertical,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DockNode {
     Split {
         axis: SplitAxis,
@@ -95,6 +96,10 @@ impl DockSessionRegistry {
             .filter(|t| t.connection_key == profile_id)
             .map(|t| t.id)
             .collect()
+    }
+
+    pub fn tab_id_for_slot(&self, slot: usize) -> Option<TabId> {
+        self.tabs.values().find(|t| t.slot == slot).map(|t| t.id)
     }
 
     pub fn clear_connection_if_unused(&mut self, profile_id: ProfileId) -> bool {

@@ -51,7 +51,7 @@ impl MultilinePasteGuard {
         PasteIntercept::Send(wrapped)
     }
 
-    fn is_multiline(text: &str) -> bool {
+    pub fn is_multiline(text: &str) -> bool {
         text.contains('\n') || text.contains('\r')
     }
 

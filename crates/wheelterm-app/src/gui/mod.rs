@@ -1,6 +1,7 @@
 //! Phase 1 GPUI — profile tree, dock tabs/splits, tunnels, security modals.
 
 mod bridge;
+mod command_palette_ui;
 mod modals;
 mod profile_form;
 mod session_sidebar;
@@ -11,7 +12,10 @@ mod transport_forms;
 mod tunnel_dock;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+use wheelterm_core::SessionLoggerMiddleware;
+use wheelterm_storage::EncryptedVaultSecretStore;
 
 use bridge::{SessionBridge, UiSessionEvent};
 use gpui_kit::component::dock::{
@@ -19,7 +23,7 @@ use gpui_kit::component::dock::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Window,
+    div, rgb, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Window,
     WindowOptions,
 };
 use modals::ModalLayer;
@@ -34,9 +38,10 @@ use wheelterm_terminal::TerminalEngine;
 
 use crate::vm::{
     connect_and_open_terminal, local_shell_draft_from_profile, registry_with_transports,
-    serial_draft_from_profile, ConnectionFlowController, HostKeyConfirmController, HostKeyModal,
-    MemorySecretStore, ProfileEditorService, SessionIntent, SessionPlan, SessionTreeModel,
-    SplitAxis, SshAuthMethod, SshProfileDraft,
+    serial_draft_from_profile, CommandPalette, ConnectionFlowController, HostKeyConfirmController,
+    HostKeyModal, LayoutRestoreController, LockScreenConfig, LockScreenController, PaletteAction,
+    ProfileEditorService, ReconnectPolicy, SessionIntent, SessionPlan, SessionTreeModel, SplitAxis,
+    SshAuthMethod, SshProfileDraft, SyncInputRegistry, TabId,
 };
 
 pub use bridge::SessionBridge as Bridge;
@@ -65,6 +70,13 @@ pub struct AppState {
     profile_form: Option<Entity<ProfileFormPanel>>,
     transport_form: Option<Entity<TransportProfileFormPanel>>,
     terminals: HashMap<usize, Entity<TerminalPanel>>,
+    tab_slots: HashMap<TabId, usize>,
+    sync_input: Arc<Mutex<SyncInputRegistry>>,
+    command_palette: CommandPalette,
+    lock_screen: LockScreenController,
+    vault: Option<EncryptedVaultSecretStore>,
+    layout_restore: LayoutRestoreController,
+    session_logger: Arc<SessionLoggerMiddleware>,
     active_profile: Option<ProfileId>,
     status: String,
     pending_host_connect: Option<(Profile, ProfileId, usize)>,
@@ -105,13 +117,27 @@ impl AppState {
             .child(DockLayout::tabs(), None);
         area.update(cx, |dock, cx| dock.set_center(layout, window, cx));
 
+        let log_path = data_dir.join("logs").join("active-session.log");
+        let session_logger = Arc::new(SessionLoggerMiddleware::new(
+            wheelterm_core::SessionLoggerOptions {
+                strip_ansi: true,
+                log_path,
+            },
+        ));
+        let mut connection_flow = ConnectionFlowController::default();
+        let mut layout_restore = LayoutRestoreController::default();
+        if let Ok(Some(restored)) = LayoutRestoreController::load_from_store(&profile_store) {
+            restored.apply_layout_to(&mut connection_flow.dock);
+            layout_restore = restored;
+        }
+
         let mut state = Self {
             focus: cx.focus_handle(),
             dock: area,
             bridge: bridge.clone(),
             host_key,
             modals: ModalLayer::default(),
-            connection_flow: ConnectionFlowController::default(),
+            connection_flow,
             profile_service: ProfileEditorService::new(profile_store, secret_store),
             profiles: HashMap::new(),
             sidebar,
@@ -119,10 +145,23 @@ impl AppState {
             profile_form: None,
             transport_form: None,
             terminals: HashMap::new(),
+            tab_slots: HashMap::new(),
+            sync_input: Arc::new(Mutex::new(SyncInputRegistry::default())),
+            command_palette: CommandPalette::with_defaults(),
+            lock_screen: LockScreenController::new(LockScreenConfig::default()),
+            vault: None,
+            layout_restore,
+            session_logger,
             active_profile: None,
             status: String::from("Ready"),
             pending_host_connect: None,
         };
+        if state
+            .layout_restore
+            .should_offer_reconnect(ReconnectPolicy::Always)
+        {
+            state.status = "Restored layout — reconnect open profiles from sidebar".into();
+        }
         state.reload_profiles(window, cx);
         state.spawn_bridge(window, cx);
         state
@@ -150,6 +189,7 @@ impl AppState {
     fn on_bridge_event(&mut self, ev: UiSessionEvent, cx: &mut Context<Self>) {
         match ev {
             UiSessionEvent::Output { slot, bytes } => {
+                self.session_logger.ingest_from_peer(&bytes);
                 if let Some(term) = self.terminals.get(&slot) {
                     term.update(cx, |t, cx| t.apply_output(&bytes, cx));
                 }
@@ -307,8 +347,8 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         match plan {
-            SessionPlan::ConnectAndOpenTab { slot, .. }
-            | SessionPlan::OpenTabOnExisting { slot, .. } => {
+            SessionPlan::ConnectAndOpenTab { slot, tab_id, .. }
+            | SessionPlan::OpenTabOnExisting { slot, tab_id, .. } => {
                 let profile = match self.profiles.get(&profile_id) {
                     Some(p) => p.clone(),
                     None => return,
@@ -318,7 +358,7 @@ impl AppState {
                     .block_on(self.profile_service.resolve_for_connect(&profile))
                     .unwrap_or(profile);
                 let title = resolved.name.clone();
-                self.open_terminal_tab(slot, title.clone(), window, cx);
+                self.open_terminal_tab(slot, title.clone(), tab_id, window, cx);
                 match &resolved.transport {
                     TransportConfig::Ssh(_) => {
                         if matches!(plan, SessionPlan::ConnectAndOpenTab { .. }) {
@@ -360,16 +400,135 @@ impl AppState {
         &mut self,
         slot: usize,
         title: String,
+        tab_id: TabId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let term = cx.new(|cx| TerminalPanel::new(title, slot, self.bridge.clone(), window, cx));
+        let bridge = self.bridge.clone();
+        let sync = self.sync_input.clone();
+        let tab_slots = Arc::new(Mutex::new(HashMap::new()));
+        {
+            let mut map = tab_slots.lock().expect("tab_slots");
+            map.extend(self.tab_slots.clone());
+            map.insert(tab_id, slot);
+            self.tab_slots.insert(tab_id, slot);
+        }
+        term.update(cx, |panel, _| {
+            let tab_slots_hook = tab_slots.clone();
+            panel.set_write_hook(Arc::new(move |source_slot, data| {
+                let map = tab_slots_hook.lock().expect("tab_slots lock");
+                let tab_id = map
+                    .iter()
+                    .find_map(|(tid, s)| (*s == source_slot).then_some(*tid));
+                let slots = if let Some(tid) = tab_id {
+                    sync.lock()
+                        .map(|s| s.broadcast_slots(tid, &map))
+                        .unwrap_or_else(|_| vec![source_slot])
+                } else {
+                    vec![source_slot]
+                };
+                bridge.write_slots(&slots, data);
+            }));
+        });
+        let tabs: Vec<TabId> = self.connection_flow.dock.tabs.keys().copied().collect();
+        if tabs.len() >= 2 {
+            let group = self
+                .sync_input
+                .lock()
+                .map(|mut s| s.create_group_for_tabs(&tabs))
+                .ok();
+            if let Some(g) = group {
+                let _ = self
+                    .sync_input
+                    .lock()
+                    .map(|mut s| s.set_sync_enabled(g, false));
+            }
+        }
         self.terminals.insert(slot, term.clone());
+        self.sync_input.lock().ok().map(|mut s| s.focus_tab(tab_id));
+        self.refresh_sync_indicators(cx);
         self.dock.update(cx, |dock, cx| {
             let layout = DockLayout::tabs().panel_view(panel_handle(term), cx);
             dock.set_center(layout, window, cx);
         });
         cx.notify();
+    }
+
+    fn refresh_sync_indicators(&self, cx: &mut Context<Self>) {
+        let indicator = self
+            .sync_input
+            .lock()
+            .map(|s| s.indicator_for_focused())
+            .unwrap_or(crate::vm::SyncIndicator {
+                active: false,
+                member_count: 0,
+            });
+        for term in self.terminals.values() {
+            term.update(cx, |t, cx| {
+                t.sync_indicator_active = indicator.active;
+                cx.notify();
+            });
+        }
+    }
+
+    fn handle_palette_action(
+        &mut self,
+        action: PaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            PaletteAction::SplitHorizontal => self.split_dock(SplitAxis::Horizontal, window, cx),
+            PaletteAction::SplitVertical => self.split_dock(SplitAxis::Vertical, window, cx),
+            PaletteAction::ToggleSyncInput => {
+                let _ = self
+                    .sync_input
+                    .lock()
+                    .map(|mut s| s.toggle_sync_for_focused());
+                self.refresh_sync_indicators(cx);
+            }
+            PaletteAction::DisableSyncInput => {
+                if self
+                    .sync_input
+                    .lock()
+                    .map(|mut s| s.disable_sync_for_focused())
+                    .unwrap_or(false)
+                {
+                    self.refresh_sync_indicators(cx);
+                }
+            }
+            PaletteAction::LockScreen => {
+                self.lock_screen.lock_manual(self.vault.as_ref());
+                cx.notify();
+            }
+            PaletteAction::StartSessionLog => {
+                self.session_logger.set_enabled(true);
+                self.status = "Session log recording".into();
+            }
+            PaletteAction::StopSessionLog => {
+                self.session_logger.set_enabled(false);
+                self.status = "Session log stopped".into();
+            }
+            PaletteAction::OpenTunnels => {
+                self.status = "Tunnels panel focused".into();
+            }
+            PaletteAction::OpenSftp
+            | PaletteAction::ImportSshConfig
+            | PaletteAction::NewSession
+            | PaletteAction::SwitchSession => {
+                self.status = format!("Action {:?} — use sidebar or shortcuts", action);
+            }
+        }
+        self.command_palette.open = false;
+        cx.notify();
+    }
+
+    fn persist_workspace(&self) {
+        let _ = LayoutRestoreController::persist(
+            &self.profile_service.profiles,
+            &self.connection_flow.dock,
+        );
     }
 
     fn show_profile_form(
@@ -613,6 +772,10 @@ impl Render for AppState {
         self.poll_tunnel_panel(cx);
         self.sync_paste_modal(cx);
         self.poll_modals(cx);
+        self.lock_screen.touch_activity();
+        if self.lock_screen.tick_idle(self.vault.as_ref()) {
+            cx.notify();
+        }
 
         let host_modal = (!matches!(self.modals.host_key, HostKeyModal::None))
             .then(|| self.modals.render_host_key(cx))
@@ -650,10 +813,64 @@ impl Render for AppState {
                                 this.split_dock(SplitAxis::Vertical, window, cx);
                             }))
                             .child("Split V"),
+                    )
+                    .child(
+                        div()
+                            .id("sync-off")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this
+                                    .sync_input
+                                    .lock()
+                                    .map(|mut s| s.disable_sync_for_focused())
+                                    .unwrap_or(false)
+                                {
+                                    this.refresh_sync_indicators(cx);
+                                }
+                                cx.notify();
+                            }))
+                            .child("Sync Off"),
+                    )
+                    .child(
+                        div()
+                            .id("cmd-palette")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.command_palette.toggle();
+                                cx.notify();
+                            }))
+                            .child("Cmd+Palette"),
+                    )
+                    .child(
+                        div()
+                            .id("lock-screen")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.lock_screen.lock_manual(this.vault.as_ref());
+                                cx.notify();
+                            }))
+                            .child("Lock"),
                     ),
             )
             .when_some(host_modal, |el, m| el.child(m))
             .when_some(paste_modal, |el, m| el.child(m))
+            .when_some(
+                command_palette_ui::render_command_palette(&self.command_palette),
+                |el, palette| el.child(palette),
+            )
+            .when(self.lock_screen.is_locked(), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .size_full()
+                        .bg(rgb(0x0a0a0a))
+                        .opacity(0.92)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child("WheelTerm locked — unlock from command palette (Lock Screen)"),
+                )
+            })
     }
 }
 

@@ -8,6 +8,7 @@ mod profile;
 mod provider;
 mod registry;
 mod session;
+mod session_logger;
 mod transport;
 mod tunnel;
 
@@ -21,6 +22,7 @@ pub use profile::{BehaviorOnSessionEnd, Profile, ProfileGroup, ProfileId, Transp
 pub use provider::ConnectionProvider;
 pub use registry::ProviderRegistry;
 pub use session::{SessionHandle, SessionId, SessionMiddleware, TerminalSession};
+pub use session_logger::{SessionLoggerMiddleware, SessionLoggerOptions};
 pub use transport::{
     FlowControl, LocalShellTransportConfig, NewlineConversion, Parity, SerialTransportConfig,
     SshProxyHop, SshTransportConfig, StopBits, TransportConfig,

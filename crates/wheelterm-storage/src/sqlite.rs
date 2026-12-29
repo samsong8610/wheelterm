@@ -10,9 +10,10 @@ use uuid::Uuid;
 
 use wheelterm_core::{CoreError, CoreResult, Profile, ProfileGroup, ProfileId, TransportConfig};
 
+use crate::quick_commands::{QuickCommand, QuickCommandGroup};
 use crate::ProfileStore;
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 #[derive(Debug)]
 struct SqliteInner {
@@ -62,7 +63,7 @@ impl SqliteProfileStore {
         if count == 0 {
             conn.execute_batch(
                 "
-                INSERT INTO schema_version (version) VALUES (1);
+                INSERT INTO schema_version (version) VALUES (2);
                 CREATE TABLE profile_groups (
                     id TEXT PRIMARY KEY NOT NULL,
                     name TEXT NOT NULL,
@@ -78,6 +79,27 @@ impl SqliteProfileStore {
                     transport_json TEXT NOT NULL
                 );
                 CREATE INDEX idx_profiles_group ON profiles(group_id);
+                CREATE TABLE quick_command_groups (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    name TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE quick_commands (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    group_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    FOREIGN KEY(group_id) REFERENCES quick_command_groups(id) ON DELETE CASCADE
+                );
+                CREATE INDEX idx_quick_commands_group ON quick_commands(group_id);
+                CREATE TABLE workspace_layout (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    layout_json TEXT NOT NULL,
+                    open_profiles_json TEXT NOT NULL,
+                    tab_titles_json TEXT NOT NULL DEFAULT '[]',
+                    schema_version INTEGER NOT NULL DEFAULT 1
+                );
                 ",
             )
             .map_err(sqlite_err)?;
@@ -88,10 +110,39 @@ impl SqliteProfileStore {
                 row.get(0)
             })
             .map_err(sqlite_err)?;
-        if version != SCHEMA_VERSION {
+        if version > SCHEMA_VERSION {
             return Err(CoreError::Storage(format!(
                 "unsupported schema version {version} (expected {SCHEMA_VERSION})"
             )));
+        }
+        if version < 2 {
+            conn.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS quick_command_groups (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    name TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS quick_commands (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    group_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    FOREIGN KEY(group_id) REFERENCES quick_command_groups(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_quick_commands_group ON quick_commands(group_id);
+                CREATE TABLE IF NOT EXISTS workspace_layout (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    layout_json TEXT NOT NULL,
+                    open_profiles_json TEXT NOT NULL,
+                    tab_titles_json TEXT NOT NULL DEFAULT '[]',
+                    schema_version INTEGER NOT NULL DEFAULT 1
+                );
+                UPDATE schema_version SET version = 2;
+                ",
+            )
+            .map_err(sqlite_err)?;
         }
         Ok(())
     }
@@ -137,6 +188,138 @@ impl SqliteProfileStore {
             block_on_save_profile(self, &profile)?;
         }
         Ok(())
+    }
+
+    pub fn list_quick_command_groups(&self) -> CoreResult<Vec<QuickCommandGroup>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, sort_order FROM quick_command_groups ORDER BY sort_order, name",
+            )
+            .map_err(sqlite_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let name: String = row.get(1)?;
+                let sort_order: i32 = row.get(2)?;
+                Ok(QuickCommandGroup {
+                    id: Uuid::parse_str(&id)
+                        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?,
+                    name,
+                    sort_order,
+                })
+            })
+            .map_err(sqlite_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sqlite_err)
+    }
+
+    pub fn save_quick_command_group(&self, group: &QuickCommandGroup) -> CoreResult<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO quick_command_groups (id, name, sort_order) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, sort_order=excluded.sort_order",
+            params![group.id.to_string(), group.name, group.sort_order],
+        )
+        .map_err(sqlite_err)?;
+        Ok(())
+    }
+
+    pub fn list_quick_commands(&self, group_id: Uuid) -> CoreResult<Vec<QuickCommand>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, group_id, title, body, sort_order FROM quick_commands
+                 WHERE group_id = ?1 ORDER BY sort_order, title",
+            )
+            .map_err(sqlite_err)?;
+        let rows = stmt
+            .query_map(params![group_id.to_string()], |row| {
+                let id: String = row.get(0)?;
+                let gid: String = row.get(1)?;
+                let title: String = row.get(2)?;
+                let body: String = row.get(3)?;
+                let sort_order: i32 = row.get(4)?;
+                Ok(QuickCommand {
+                    id: Uuid::parse_str(&id)
+                        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?,
+                    group_id: Uuid::parse_str(&gid)
+                        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?,
+                    title,
+                    body,
+                    sort_order,
+                })
+            })
+            .map_err(sqlite_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sqlite_err)
+    }
+
+    pub fn save_quick_command(&self, command: &QuickCommand) -> CoreResult<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO quick_commands (id, group_id, title, body, sort_order) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET group_id=excluded.group_id, title=excluded.title,
+               body=excluded.body, sort_order=excluded.sort_order",
+            params![
+                command.id.to_string(),
+                command.group_id.to_string(),
+                command.title,
+                command.body,
+                command.sort_order,
+            ],
+        )
+        .map_err(sqlite_err)?;
+        Ok(())
+    }
+
+    pub fn delete_quick_command(&self, id: Uuid) -> CoreResult<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "DELETE FROM quick_commands WHERE id = ?1",
+            params![id.to_string()],
+        )
+        .map_err(sqlite_err)?;
+        Ok(())
+    }
+
+    pub fn save_workspace_layout(
+        &self,
+        layout_json: &str,
+        open_profiles_json: &str,
+        tab_titles_json: &str,
+        schema_version: i32,
+    ) -> CoreResult<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO workspace_layout (id, layout_json, open_profiles_json, tab_titles_json, schema_version)
+             VALUES ('default', ?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+               layout_json=excluded.layout_json,
+               open_profiles_json=excluded.open_profiles_json,
+               tab_titles_json=excluded.tab_titles_json,
+               schema_version=excluded.schema_version",
+            params![layout_json, open_profiles_json, tab_titles_json, schema_version],
+        )
+        .map_err(sqlite_err)?;
+        Ok(())
+    }
+
+    pub fn load_workspace_layout(&self) -> CoreResult<Option<(String, String, String, i32)>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT layout_json, open_profiles_json, tab_titles_json, schema_version
+                 FROM workspace_layout WHERE id = 'default' LIMIT 1",
+            )
+            .map_err(sqlite_err)?;
+        let mut rows = stmt.query([]).map_err(sqlite_err)?;
+        if let Some(row) = rows.next().map_err(sqlite_err)? {
+            let layout: String = row.get(0).map_err(sqlite_err)?;
+            let profiles: String = row.get(1).map_err(sqlite_err)?;
+            let titles: String = row.get(2).map_err(sqlite_err)?;
+            let schema: i32 = row.get(3).map_err(sqlite_err)?;
+            return Ok(Some((layout, profiles, titles, schema)));
+        }
+        Ok(None)
     }
 }
 
@@ -417,6 +600,33 @@ mod tests {
         let loaded = store2.load_profiles().await.unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, profile.id);
+    }
+
+    #[test]
+    fn migrates_schema_v1_to_v2() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v1.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "
+                CREATE TABLE schema_version (version INTEGER NOT NULL);
+                INSERT INTO schema_version (version) VALUES (1);
+                CREATE TABLE profile_groups (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, parent_id TEXT, default_profile_id TEXT);
+                CREATE TABLE profiles (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, group_id TEXT, schema_version INTEGER NOT NULL, behavior_on_session_end TEXT NOT NULL, transport_json TEXT NOT NULL);
+                ",
+            )
+            .unwrap();
+        }
+        let store = SqliteProfileStore::open(&path).unwrap();
+        store
+            .save_quick_command_group(&QuickCommandGroup {
+                id: Uuid::new_v4(),
+                name: "g".into(),
+                sort_order: 0,
+            })
+            .unwrap();
+        assert_eq!(store.list_quick_command_groups().unwrap().len(), 1);
     }
 
     #[tokio::test]
