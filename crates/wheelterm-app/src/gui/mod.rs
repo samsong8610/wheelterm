@@ -96,11 +96,10 @@ pub fn run(paths: &wheelterm_core::WheeltermPaths) -> anyhow::Result<()> {
                     tracing::info!(?handle, "main window opened successfully");
                 }
                 Err(err) => {
-                    tracing::error!(error = %err, "failed to open main window; quitting application");
                     crate::crash::report_fatal_startup_error(
                         "Failed to open the main WheelTerm window.",
                         &paths_for_fatal,
-                        Some(&err.to_string()),
+                        Some(&err),
                     );
                     cx.update(|cx| cx.quit());
                 }

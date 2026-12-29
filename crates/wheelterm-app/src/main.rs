@@ -98,7 +98,7 @@ fn main() -> Result<()> {
             report_fatal_startup_error(
                 "WheelTerm could not start the graphical interface.",
                 &paths,
-                Some(&err.to_string()),
+                Some(&err),
             );
             flush_logs();
             std::process::exit(1);
