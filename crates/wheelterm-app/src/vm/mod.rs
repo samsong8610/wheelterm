@@ -9,6 +9,8 @@ mod paste_confirm;
 mod profile_editor;
 mod session_tree;
 mod terminal_interaction;
+mod transport_connect;
+mod transport_profiles;
 mod tunnel_panel;
 
 pub use connection_flow::{ConnectionFlowController, SessionIntent, SessionPlan, TabClosed};
@@ -22,4 +24,9 @@ pub use profile_editor::{
 };
 pub use session_tree::{SessionTreeModel, SessionTreeNode};
 pub use terminal_interaction::{SearchMode, TerminalInteractionState};
+pub use transport_connect::{connect_and_open_terminal, registry_with_transports};
+pub use transport_profiles::{
+    local_shell_draft_from_profile, serial_draft_from_profile, LocalShellProfileDraft,
+    SerialProfileDraft,
+};
 pub use tunnel_panel::{NewTunnelDraft, TunnelKindDraft, TunnelPanelModel};

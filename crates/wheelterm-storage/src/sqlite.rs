@@ -191,7 +191,7 @@ pub fn sanitize_transport_for_storage(transport: &TransportConfig) -> CoreResult
                 ));
             }
         }
-        TransportConfig::Serial(_) => {}
+        TransportConfig::Serial(_) | TransportConfig::LocalShell(_) => {}
     }
     let mut value = serde_json::to_value(transport)
         .map_err(|e| CoreError::Storage(format!("transport json: {e}")))?;
@@ -382,6 +382,26 @@ mod tests {
         assert_eq!(in_group.len(), 1);
         store.delete_profile(profile.id).await.unwrap();
         store.delete_group(child.id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn persists_local_shell_profile() {
+        use wheelterm_core::LocalShellTransportConfig;
+        let store = SqliteProfileStore::memory().unwrap();
+        let profile = Profile::new(
+            "local",
+            TransportConfig::LocalShell(LocalShellTransportConfig {
+                shell: Some("/bin/sh".into()),
+                ..Default::default()
+            }),
+        );
+        store.save_profile(&profile).await.unwrap();
+        let loaded = store.load_profiles().await.unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert!(matches!(
+            loaded[0].transport,
+            TransportConfig::LocalShell(_)
+        ));
     }
 
     #[tokio::test]

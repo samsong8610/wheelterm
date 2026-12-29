@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Serial port transport stub for WheelTerm"
+description = "Serial port transport for WheelTerm"
 
 [dependencies]
 wheelterm-core.workspace = true
@@ -14,6 +14,12 @@ async-trait.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+tokio = { workspace = true, features = ["io-util", "sync"] }
+tokio-serial.workspace = true
+serialport.workspace = true
+encoding_rs.workspace = true
+dashmap.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }
+wheelterm-core.workspace = true

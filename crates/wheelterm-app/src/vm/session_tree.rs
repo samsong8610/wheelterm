@@ -79,7 +79,12 @@ impl SessionTreeModel {
                 wheelterm_core::TransportConfig::Ssh(ssh) => {
                     format!("{}@{}:{}", ssh.username, ssh.host, ssh.port)
                 }
-                wheelterm_core::TransportConfig::Serial(s) => s.port_name.clone(),
+                wheelterm_core::TransportConfig::Serial(s) => {
+                    format!("{} @ {} baud", s.port_name, s.baud_rate)
+                }
+                wheelterm_core::TransportConfig::LocalShell(l) => {
+                    l.shell.clone().unwrap_or_else(|| "default shell".into())
+                }
             };
             SessionTreeNode::Profile {
                 id: profile.id,

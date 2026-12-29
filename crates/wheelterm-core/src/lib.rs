@@ -20,7 +20,8 @@ pub use provider::ConnectionProvider;
 pub use registry::ProviderRegistry;
 pub use session::{SessionHandle, SessionId, SessionMiddleware, TerminalSession};
 pub use transport::{
-    FlowControl, Parity, SerialTransportConfig, SshTransportConfig, StopBits, TransportConfig,
+    FlowControl, LocalShellTransportConfig, NewlineConversion, Parity, SerialTransportConfig,
+    SshTransportConfig, StopBits, TransportConfig,
 };
 pub use tunnel::{DynamicTunnel, LocalTunnel, RemoteTunnel, TunnelRule, TunnelSnapshot};
 

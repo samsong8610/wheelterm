@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::profile::TransportKind;
@@ -9,6 +11,7 @@ use crate::tunnel::TunnelRule;
 pub enum TransportConfig {
     Ssh(SshTransportConfig),
     Serial(SerialTransportConfig),
+    LocalShell(LocalShellTransportConfig),
 }
 
 impl TransportConfig {
@@ -16,6 +19,7 @@ impl TransportConfig {
         match self {
             Self::Ssh(_) => TransportKind::Ssh,
             Self::Serial(_) => TransportKind::Serial,
+            Self::LocalShell(_) => TransportKind::LocalShell,
         }
     }
 }
@@ -86,6 +90,12 @@ pub struct SerialTransportConfig {
     pub encoding: String,
     #[serde(default)]
     pub hex_mode: bool,
+    #[serde(default)]
+    pub newline_conversion: NewlineConversion,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dtr: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rts: Option<bool>,
 }
 
 fn default_data_bits() -> u8 {
@@ -111,8 +121,35 @@ impl Default for SerialTransportConfig {
             flow_control: FlowControl::None,
             encoding: default_encoding(),
             hex_mode: false,
+            newline_conversion: NewlineConversion::None,
+            dtr: None,
+            rts: None,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LocalShellTransportConfig {
+    /// Executable path; `None` uses the platform default login shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub env: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NewlineConversion {
+    #[default]
+    None,
+    /// Map incoming CR to LF; map outgoing LF to CR on TX.
+    CrToLf,
+    /// Map incoming LF to CRLF; map outgoing LF to CRLF on TX.
+    LfToCrLf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

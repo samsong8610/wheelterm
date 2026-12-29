@@ -10,6 +10,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use tracing::info;
 use wheelterm_core::ProviderRegistry;
+use wheelterm_transport_local::LocalShellProvider;
 use wheelterm_transport_serial::SerialProvider;
 use wheelterm_transport_ssh::SshProvider;
 
@@ -21,6 +22,9 @@ fn build_registry() -> ProviderRegistry {
     registry
         .register(Arc::new(SerialProvider::new()))
         .expect("register serial");
+    registry
+        .register(Arc::new(LocalShellProvider::new()))
+        .expect("register local shell");
     registry
 }
 
@@ -57,5 +61,6 @@ mod tests {
         let registry = build_registry();
         assert!(registry.get(TransportKind::Ssh).is_ok());
         assert!(registry.get(TransportKind::Serial).is_ok());
+        assert!(registry.get(TransportKind::LocalShell).is_ok());
     }
 }

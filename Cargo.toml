@@ -5,6 +5,7 @@ members = [
     "crates/wheelterm-terminal",
     "crates/wheelterm-transport-ssh",
     "crates/wheelterm-transport-serial",
+    "crates/wheelterm-transport-local",
     "crates/wheelterm-storage",
     "crates/wheelterm-app",
 ]
@@ -42,6 +43,11 @@ wheelterm-core = { path = "crates/wheelterm-core" }
 wheelterm-terminal = { path = "crates/wheelterm-terminal" }
 wheelterm-transport-ssh = { path = "crates/wheelterm-transport-ssh" }
 wheelterm-transport-serial = { path = "crates/wheelterm-transport-serial" }
+wheelterm-transport-local = { path = "crates/wheelterm-transport-local" }
+tokio-serial = { version = "5.4", default-features = false }
+serialport = { version = "4.6", default-features = false }
+encoding_rs = "0.8"
+portable-pty = "0.8"
 wheelterm-storage = { path = "crates/wheelterm-storage" }
 rusqlite = { version = "0.37", features = ["bundled"] }
 keyring = "3"

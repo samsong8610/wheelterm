@@ -16,6 +16,8 @@ pub enum SidebarAction {
     EditProfile(ProfileId),
     DeleteProfile(ProfileId),
     NewProfile,
+    NewSerialProfile,
+    NewLocalShellProfile,
 }
 
 pub struct SessionSidebar {
@@ -131,6 +133,26 @@ impl Render for SessionSidebar {
                         cx.notify();
                     }))
                     .child("+ New SSH Profile"),
+            )
+            .child(
+                div()
+                    .id("new-serial-profile")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending_action = Some(SidebarAction::NewSerialProfile);
+                        cx.notify();
+                    }))
+                    .child("+ New Serial Profile"),
+            )
+            .child(
+                div()
+                    .id("new-local-profile")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending_action = Some(SidebarAction::NewLocalShellProfile);
+                        cx.notify();
+                    }))
+                    .child("+ New Local Shell Profile"),
             )
             .when(self.selected.is_some(), |el| {
                 let pid = self.selected.unwrap();

@@ -63,6 +63,19 @@ mod tests {
     }
 
     #[test]
+    fn local_shell_transport_serde_roundtrip() {
+        use crate::LocalShellTransportConfig;
+        let cfg = TransportConfig::LocalShell(LocalShellTransportConfig {
+            shell: Some("/bin/bash".into()),
+            args: vec!["-l".into()],
+            ..Default::default()
+        });
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        let back: TransportConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(cfg, back);
+    }
+
+    #[test]
     fn serial_transport_serde_roundtrip() {
         let cfg = TransportConfig::Serial(SerialTransportConfig {
             port_name: "COM3".into(),
