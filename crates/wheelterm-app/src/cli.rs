@@ -7,6 +7,7 @@ pub struct CliOptions {
     pub run_doctor: bool,
     pub log_level: Option<String>,
     pub console_log: bool,
+    pub export_diagnostics: bool,
 }
 
 const LOG_LEVELS: &[&str] = &["trace", "debug", "info", "warn", "error"];
@@ -29,6 +30,7 @@ where
             "--log-dir" => opts.show_log_dir = true,
             "--doctor" => opts.run_doctor = true,
             "--console-log" => opts.console_log = true,
+            "--export-diagnostics" => opts.export_diagnostics = true,
             "--log-level" => {
                 if let Some(next) = args.get(i + 1) {
                     opts.log_level = Some(next.to_string_lossy().into_owned());
@@ -65,15 +67,27 @@ pub fn resolve_log_level(cli: &CliOptions) -> String {
     String::from("info")
 }
 
-pub fn print_version() {
+pub fn version_report_lines() -> Vec<String> {
     let version = env!("CARGO_PKG_VERSION");
     let commit = option_env!("WHEELTERM_GIT_COMMIT").unwrap_or("unknown");
     let profile = option_env!("WHEELTERM_BUILD_PROFILE").unwrap_or("unknown");
     let target = option_env!("WHEELTERM_TARGET").unwrap_or("unknown");
-    println!("wheelterm {version}");
-    println!("commit: {commit}");
-    println!("target: {target}");
-    println!("profile: {profile}");
+    vec![
+        format!("wheelterm {version}"),
+        format!("commit: {commit}"),
+        format!("target: {target}"),
+        format!("profile: {profile}"),
+    ]
+}
+
+pub fn version_report() -> String {
+    version_report_lines().join("\n")
+}
+
+pub fn print_version() {
+    for line in version_report_lines() {
+        println!("{line}");
+    }
 }
 
 #[cfg(test)]

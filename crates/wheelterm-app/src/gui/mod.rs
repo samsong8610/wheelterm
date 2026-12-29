@@ -5,6 +5,7 @@ mod command_palette_ui;
 mod lock_screen_ui;
 mod modals;
 mod profile_form;
+mod runtime_health_ui;
 mod session_sidebar;
 mod sftp_panel;
 mod ssh_import_modal;
@@ -42,6 +43,11 @@ use wheelterm_core::{Profile, ProfileId, TransportConfig};
 use wheelterm_storage::{KeyringSecretStore, SqliteProfileStore};
 use wheelterm_terminal::TerminalEngine;
 
+use crate::logging::set_global_log_level;
+use crate::operability::{
+    export_diagnostics_bundle, spawn_open_logs_folder, RuntimeHealthInputs, RuntimeHealthSnapshot,
+    TunnelTrafficTotals,
+};
 use crate::vm::{
     change_vault_password_validated, connect_and_open_terminal,
     create_vault_with_validated_password, local_shell_draft_from_profile, registry_with_transports,
@@ -136,6 +142,11 @@ pub struct AppState {
     status: String,
     pending_host_connect: Option<(Profile, ProfileId, usize)>,
     profiles_bootstrap_pending: bool,
+    paths: wheelterm_core::WheeltermPaths,
+    health_modal_open: bool,
+    disconnect_count: u64,
+    tunnel_totals: TunnelTrafficTotals,
+    health_notice: String,
 }
 
 impl AppState {
@@ -254,6 +265,11 @@ impl AppState {
             status,
             pending_host_connect: None,
             profiles_bootstrap_pending: true,
+            paths: paths.clone(),
+            health_modal_open: false,
+            disconnect_count: 0,
+            tunnel_totals: TunnelTrafficTotals::default(),
+            health_notice: String::new(),
         };
         if state
             .layout_restore
@@ -348,6 +364,11 @@ impl AppState {
                 profile_id,
                 snapshots,
             } => {
+                self.tunnel_totals = TunnelTrafficTotals {
+                    active_tunnels: snapshots.iter().filter(|s| s.active).count() as u32,
+                    bytes_sent: snapshots.iter().map(|s| s.bytes_sent).sum(),
+                    bytes_received: snapshots.iter().map(|s| s.bytes_received).sum(),
+                };
                 if self.active_profile == Some(profile_id) {
                     self.tunnel_panel
                         .update(cx, |p, _| p.sync_snapshots(&snapshots));
@@ -355,12 +376,17 @@ impl AppState {
                 cx.notify();
             }
             UiSessionEvent::Status { message } => {
+                self.note_health_event(&message);
                 self.status = message;
                 cx.notify();
             }
-            UiSessionEvent::ShellReady { .. }
-            | UiSessionEvent::Resized { .. }
-            | UiSessionEvent::Disconnected { .. } => {
+            UiSessionEvent::Disconnected { profile_id } => {
+                self.disconnect_count = self.disconnect_count.saturating_add(1);
+                self.connection_flow.dock.connections.remove(&profile_id);
+                self.note_health_event(format!("Disconnected {profile_id}"));
+                cx.notify();
+            }
+            UiSessionEvent::ShellReady { .. } | UiSessionEvent::Resized { .. } => {
                 cx.notify();
             }
         }
@@ -560,6 +586,37 @@ impl AppState {
         cx.notify();
     }
 
+    fn runtime_health_inputs(&self) -> RuntimeHealthInputs {
+        let offscreen_tabs = self
+            .terminals
+            .keys()
+            .filter(|slot| {
+                self.tab_render.mode_for_slot(**slot) == crate::vm::TabRenderMode::Offscreen
+            })
+            .count() as u32;
+        RuntimeHealthInputs {
+            active_ssh_connections: self.connection_flow.dock.connections.len() as u32,
+            active_terminal_channels: self.terminals.len() as u32,
+            tunnel_totals: self.tunnel_totals.clone(),
+            disconnect_count: self.disconnect_count,
+            memory_budget: self.tab_render.budget,
+            offscreen_tabs,
+            last_notice: if self.health_notice.is_empty() {
+                self.status.clone()
+            } else {
+                self.health_notice.clone()
+            },
+        }
+    }
+
+    fn runtime_health_snapshot(&self) -> RuntimeHealthSnapshot {
+        RuntimeHealthSnapshot::capture(&self.paths, &self.runtime_health_inputs())
+    }
+
+    fn note_health_event(&mut self, message: impl Into<String>) {
+        self.health_notice = message.into();
+    }
+
     fn refresh_sync_indicators(&self, cx: &mut Context<Self>) {
         let indicator = self
             .sync_input
@@ -633,6 +690,59 @@ impl AppState {
             }
             PaletteAction::OpenTunnels => {
                 self.status = "Tunnels panel focused".into();
+            }
+            PaletteAction::OpenLogsFolder => {
+                let dir = self.paths.logs_app_dir();
+                let fallback = dir.display().to_string();
+                let handle = spawn_open_logs_folder(dir);
+                cx.spawn(async move |this, cx| {
+                    let ok = handle.join().unwrap_or(false);
+                    if !ok {
+                        let _ = this.update(cx, |state, cx| {
+                            state.status =
+                                format!("Could not open file manager — logs: {fallback}");
+                            state.note_health_event(state.status.clone());
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+                self.status = "Opening logs folder…".into();
+            }
+            PaletteAction::ExportDiagnosticsBundle => {
+                match export_diagnostics_bundle(&self.paths) {
+                    Ok(zip) => {
+                        self.status = format!("Diagnostics exported: {}", zip.display());
+                        self.note_health_event(format!("Exported {}", zip.display()));
+                    }
+                    Err(err) => {
+                        self.status = format!("Diagnostics export failed: {err}");
+                        self.note_health_event(format!("Export failed: {err}"));
+                    }
+                }
+            }
+            PaletteAction::ShowRuntimeHealth => {
+                self.health_modal_open = true;
+                self.status = self.runtime_health_snapshot().status_bar_summary();
+            }
+            PaletteAction::SetLogLevelError
+            | PaletteAction::SetLogLevelWarn
+            | PaletteAction::SetLogLevelInfo
+            | PaletteAction::SetLogLevelDebug
+            | PaletteAction::SetLogLevelTrace => {
+                let level = match action {
+                    PaletteAction::SetLogLevelError => "error",
+                    PaletteAction::SetLogLevelWarn => "warn",
+                    PaletteAction::SetLogLevelInfo => "info",
+                    PaletteAction::SetLogLevelDebug => "debug",
+                    PaletteAction::SetLogLevelTrace => "trace",
+                    _ => "info",
+                };
+                if set_global_log_level(level) {
+                    self.status = format!("Log level set to {level}");
+                } else {
+                    self.status = format!("Failed to set log level {level}");
+                }
             }
             PaletteAction::OpenSftp
             | PaletteAction::ImportSshConfig
@@ -1151,6 +1261,13 @@ impl Render for AppState {
             .change_password_ui
             .update(cx, |ui, cx| ui.render_modal(window, cx));
 
+        let health_snapshot = self.runtime_health_snapshot();
+        let health_modal = runtime_health_ui::render_runtime_health_modal(
+            self.health_modal_open,
+            &health_snapshot,
+            cx,
+        );
+
         let host_modal = (!matches!(self.modals.host_key, HostKeyModal::None))
             .then(|| self.modals.render_host_key(cx))
             .flatten();
@@ -1175,6 +1292,50 @@ impl Render for AppState {
                     .flex()
                     .gap_2()
                     .child(self.status.clone())
+                    .child(
+                        div()
+                            .id("health-summary")
+                            .child(health_snapshot.status_bar_summary()),
+                    )
+                    .child(
+                        div()
+                            .id("open-logs")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.handle_palette_action(
+                                    PaletteAction::OpenLogsFolder,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child("Logs"),
+                    )
+                    .child(
+                        div()
+                            .id("export-diagnostics")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.handle_palette_action(
+                                    PaletteAction::ExportDiagnosticsBundle,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child("Diag ZIP"),
+                    )
+                    .child(
+                        div()
+                            .id("runtime-health")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.handle_palette_action(
+                                    PaletteAction::ShowRuntimeHealth,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child("Health"),
+                    )
                     .child(
                         div()
                             .id("split-h")
@@ -1247,6 +1408,7 @@ impl Render for AppState {
             .when_some(setup_overlay, |el, overlay| el.child(overlay))
             .when_some(lock_overlay, |el, overlay| el.child(overlay))
             .when_some(change_password_modal, |el, m| el.child(m))
+            .when_some(health_modal, |el, m| el.child(m))
     }
 }
 
