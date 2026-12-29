@@ -8,6 +8,10 @@ on:
         description: "Git ref to build (branch or tag)"
         required: false
         default: develop
+  push:
+    tags:
+      - "v*"
+      - "build-*"
 
 env:
   CARGO_TERM_COLOR: always
@@ -18,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.ref }}
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -41,14 +45,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: wheelterm-linux-x64
-          path: target/release/wheelterm-app
+          path: target/release/wheelterm
+          if-no-files-found: error
 
   windows-x64:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.ref }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -63,14 +68,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: wheelterm-windows-x64-msvc
-          path: target/x86_64-pc-windows-msvc/release/wheelterm-app.exe
+          path: target/x86_64-pc-windows-msvc/release/wheelterm.exe
+          if-no-files-found: error
 
   macos-universal-smoke:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.ref }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -89,15 +95,16 @@ jobs:
         with:
           name: wheelterm-macos-binaries
           path: |
-            target/aarch64-apple-darwin/release/wheelterm-app
-            target/x86_64-apple-darwin/release/wheelterm-app
+            target/aarch64-apple-darwin/release/wheelterm
+            target/x86_64-apple-darwin/release/wheelterm
+          if-no-files-found: error
 
   linux-arm64-headless:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.ref }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -117,4 +124,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: wheelterm-linux-arm64-headless
-          path: target/aarch64-unknown-linux-gnu/release/wheelterm-app
+          path: target/aarch64-unknown-linux-gnu/release/wheelterm
+          if-no-files-found: error
