@@ -1,10 +1,13 @@
 //! Left profile / group tree panel.
 
 use gpui_kit::component::dock::{BasePanel, Panel, PanelControl, PanelEvent};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, rgb, App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, Window,
+    div, px, App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, Window,
 };
+
+use super::ui_theme::panel_surface;
 use wheelterm_core::ProfileId;
 
 use crate::vm::{SessionTreeModel, SessionTreeNode};
@@ -114,6 +117,7 @@ impl Focusable for SessionSidebar {
 impl Render for SessionSidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.flat_rows.clone();
+        let (bg, fg) = panel_surface(cx);
         div()
             .id("session-sidebar")
             .size_full()
@@ -121,7 +125,8 @@ impl Render for SessionSidebar {
             .flex_col()
             .p_2()
             .gap_1()
-            .bg(rgb(0x252526))
+            .bg(bg)
+            .text_color(fg)
             .text_size(px(13.))
             .track_focus(&self.focus)
             .child(
@@ -193,7 +198,7 @@ impl Render for SessionSidebar {
                     SidebarRow::Group(name) => div()
                         .id(format!("group-{name}"))
                         .ml(px(pad))
-                        .text_color(rgb(0x9cdcfe))
+                        .text_color(cx.theme().link)
                         .child(format!("▸ {name}")),
                     SidebarRow::Profile { id, label } => div()
                         .id(format!("profile-{id}"))

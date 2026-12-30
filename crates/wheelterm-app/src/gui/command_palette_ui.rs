@@ -1,14 +1,16 @@
 //! Command palette overlay (Ctrl+Shift+P).
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{div, rgb};
+use gpui_kit::{div, px, App};
 
 use crate::vm::CommandPalette;
 
-pub fn render_command_palette(palette: &CommandPalette) -> Option<impl IntoElement> {
+pub fn render_command_palette(palette: &CommandPalette, cx: &App) -> Option<impl IntoElement> {
     if !palette.open {
         return None;
     }
+    let theme = cx.theme();
     let matches = palette.filtered_indices();
     let selected = palette.selected;
     let query = palette.query.clone();
@@ -20,28 +22,41 @@ pub fn render_command_palette(palette: &CommandPalette) -> Option<impl IntoEleme
     Some(
         div()
             .absolute()
-            .top_20()
-            .left_1_4()
-            .w_1_2()
-            .p_3()
-            .bg(rgb(0x2a2a2a))
-            .border_1()
-            .border_color(rgb(0x555555))
+            .inset_0()
             .flex()
-            .flex_col()
-            .gap_2()
+            .justify_center()
+            .pt(px(72.))
             .child(
                 div()
-                    .text_color(rgb(0xffffff))
-                    .child(format!("Command Palette — {query}")),
-            )
-            .children(lines.into_iter().enumerate().map(|(i, label)| {
-                let bg = if i == selected {
-                    rgb(0x3d5a80)
-                } else {
-                    rgb(0x333333)
-                };
-                div().bg(bg).p_1().child(label)
-            })),
+                    .w(px(560.))
+                    .p_3()
+                    .bg(theme.popover)
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(px(6.))
+                    .text_color(theme.foreground)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().child(format!("Command Palette — {query}")))
+                    .children(lines.into_iter().enumerate().map(|(i, label)| {
+                        let bg = if i == selected {
+                            theme.primary
+                        } else {
+                            theme.secondary
+                        };
+                        let fg = if i == selected {
+                            theme.primary_foreground
+                        } else {
+                            theme.secondary_foreground
+                        };
+                        div()
+                            .bg(bg)
+                            .text_color(fg)
+                            .p_1()
+                            .rounded(px(2.))
+                            .child(label)
+                    })),
+            ),
     )
 }

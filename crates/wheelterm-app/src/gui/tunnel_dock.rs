@@ -2,11 +2,13 @@
 
 use gpui_kit::component::dock::{BasePanel, Panel, PanelControl, PanelEvent};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, rgb, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    Window,
+    div, px, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, Window,
 };
+
+use super::ui_theme::panel_surface;
 use wheelterm_core::{ProfileId, TunnelRule};
 
 use crate::vm::{NewTunnelDraft, TunnelKindDraft, TunnelPanelModel};
@@ -82,6 +84,7 @@ impl Focusable for TunnelDockPanel {
 impl Render for TunnelDockPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.model.rows.clone();
+        let (bg, fg) = panel_surface(cx);
         div()
             .id("tunnel-panel")
             .p_2()
@@ -89,7 +92,8 @@ impl Render for TunnelDockPanel {
             .flex_col()
             .gap_2()
             .size_full()
-            .bg(rgb(0x252526))
+            .bg(bg)
+            .text_color(fg)
             .text_size(px(12.))
             .track_focus(&self.focus)
             .child(

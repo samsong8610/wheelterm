@@ -1,8 +1,13 @@
 //! First-run vault master password setup overlay.
 
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, rgb, Context, Entity, Window};
+use gpui_kit::{div, px, Context, Entity, Window};
+
+use super::ui_theme::{
+    modal_card_surface, modal_scrim, primary_button_surface, secondary_button_surface,
+};
 
 pub struct VaultSetupUi {
     pub password_input: Entity<InputState>,
@@ -41,78 +46,106 @@ impl VaultSetupUi {
 
     pub fn render_overlay(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let err = self.error_message.clone();
+        let theme = cx.theme();
+        let (card_bg, card_border, card_fg) = modal_card_surface(cx);
+        let (primary_bg, primary_fg) = primary_button_surface(cx);
+        let (secondary_border, secondary_fg) = secondary_button_surface(cx);
         div()
             .absolute()
-            .size_full()
-            .bg(rgb(0x0a0a0a))
-            .opacity(0.96)
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
+            .inset_0()
+            .child(modal_scrim(cx))
             .child(
                 div()
-                    .text_color(rgb(0xffffff))
-                    .text_size(px(18.))
-                    .child("初始化本地保险库主密码"),
-            )
-            .child(
-                div()
-                    .text_color(rgb(0xaaaaaa))
-                    .text_size(px(13.))
-                    .child("用于加密 portable 密钥；请自设主密码（至少 8 位）"),
-            )
-            .child(
-                div()
-                    .w(px(340.))
+                    .absolute()
+                    .inset_0()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .child(div().text_color(rgb(0xcccccc)).child("主密码"))
-                    .child(Input::new(&self.password_input))
-                    .child(div().text_color(rgb(0xcccccc)).child("确认主密码"))
-                    .child(Input::new(&self.confirm_input))
-                    .when(!err.is_empty(), |el| {
-                        el.child(div().text_color(rgb(0xff6666)).child(err))
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
                     .child(
                         div()
-                            .id("vault-setup-submit")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .bg(rgb(0x3d5a80))
-                            .text_color(rgb(0xffffff))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.submit_pending = true;
-                                cx.notify();
-                            }))
-                            .child("创建保险库"),
-                    )
-                    .child(
-                        div()
-                            .id("vault-setup-skip")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
+                            .id("vault-setup-modal")
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .w(px(400.))
+                            .bg(card_bg)
                             .border_1()
-                            .border_color(rgb(0x666666))
-                            .text_color(rgb(0xcccccc))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.skip_keyring_pending = true;
-                                cx.notify();
-                            }))
-                            .child("暂不启用（仅系统 Keyring）"),
+                            .border_color(card_border)
+                            .rounded(px(8.))
+                            .text_color(card_fg)
+                            .child(
+                                div()
+                                    .text_size(px(18.))
+                                    .child("Initialize Vault Master Password"),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.muted_foreground)
+                                    .text_size(px(13.))
+                                    .child(
+                                        "Encrypt portable secrets on disk. Choose a master password (min. 8 characters).",
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(div().child("Master password"))
+                                    .child(Input::new(&self.password_input))
+                                    .child(div().child("Confirm master password"))
+                                    .child(Input::new(&self.confirm_input))
+                                    .when(!err.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .text_color(theme.danger)
+                                                .child(err),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("vault-setup-submit")
+                                            .cursor_pointer()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded(px(4.))
+                                            .bg(primary_bg)
+                                            .text_color(primary_fg)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.submit_pending = true;
+                                                cx.notify();
+                                            }))
+                                            .child("Create Vault"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("vault-setup-skip")
+                                            .cursor_pointer()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(secondary_border)
+                                            .text_color(secondary_fg)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.skip_keyring_pending = true;
+                                                cx.notify();
+                                            }))
+                                            .child("Use System Keyring Only"),
+                                    ),
+                            ),
                     ),
             )
     }

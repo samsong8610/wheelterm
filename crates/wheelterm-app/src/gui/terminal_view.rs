@@ -376,11 +376,16 @@ impl Render for TerminalPanel {
                 .child("SYNC ON")
         });
 
+        let (term_bg, term_fg) = {
+            use gpui_kit::component::ActiveTheme as _;
+            let theme = cx.theme();
+            (theme.background, theme.foreground)
+        };
         div()
             .id(format!("term-{}", self.slot))
             .text_size(px(13.))
-            .bg(rgb(0x1e1e1e))
-            .text_color(rgb(0xcccccc))
+            .bg(term_bg)
+            .text_color(term_fg)
             .size_full()
             .flex()
             .flex_col()
