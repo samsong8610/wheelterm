@@ -124,7 +124,28 @@ sequenceDiagram
 | 隧道监听 | `127.0.0.1`；远程转发白名单 |
 | 配置导入 | `ssh2-config` 未知项与 `ProxyCommand` 需用户确认 |
 
-## 8. 分支与发布（架构治理）
+## 8. 测试架构与验收门禁
+
+WheelTerm 采用**四层测试体系**；各层职责与编写方分工如下，作为 `develop` 合并与功能验收的架构基线。
+
+| 层级 | 范围 | 编写与维护 |
+|------|------|------------|
+| **1. 单元测试（Unit Tests）** | Crate 内纯逻辑、`parse_cli`、脱敏规则、路径与能力枚举等 | **开发者**随每个功能 PR 同步补充 |
+| **2. 协议与存储集成测试（Integration Tests）** | SSH/SFTP/ProxyJump、SQLite Profile、`SecretStore`/Vault、known_hosts、隧道与导入等跨模块行为 | **开发者**随每个功能 PR 同步补充 |
+| **3. Headless VM 测试** | `wheelterm-app/src/vm/*` 下会话树、连接流、保险库闸门、粘贴确认、布局恢复等 **无 GPU** 状态机与策略 | **开发者**随每个功能 PR 同步补充 |
+| **4. 平台 E2E 验收测试（Platform E2E）** | 真机/CI 上对编译产物做 CLI 冒烟、便携目录、诊断包脱敏、GUI 启动与窗口/日志断言；**首批在 Windows 11 本地与 GitHub Actions `windows-latest` 共用同一套验收脚本**（由产品研发经理维护，见下） | **产品研发经理**从产品与架构视角 **独立编写与维护**；不由功能 PR 附带创建或改写 E2E 脚本/workflow |
+
+### 强制研发规范
+
+1. **功能 PR 必须同步测试（层级 1–3）**：新增或变更行为时，开发者须在对应层级补齐或更新测试；缺少相应单元/集成/VM 测试的 PR **不予验收合并**。
+2. **E2E 为合并硬门禁（层级 4）**：所有面向 `develop` 的功能 PR 须在 CI 与（适用时）本地跑通 **产品研发经理维护的 E2E 验收套件** 后方可合并。开发者 **不得** 弱化、跳过或伪造 E2E 断言；若 E2E 暴露平台或产品缺陷，应在功能 PR 或独立缺陷 PR 中修至全绿。
+3. **CI 分层**：
+   - Linux：`CI / rust`（`fmt`、`clippy`、`cargo test --workspace`）、`CI / gui-compile`（`cargo check -p wheelterm-app --features gui`）。
+   - Windows：`CI / windows-check`（`cargo check --workspace`、`cargo check -p wheelterm-app --features gui`、**`cargo test --workspace`**），在 `windows-latest` 上守住 Windows 单测与集成测试；平台 E2E workflow 由产品研发经理单独维护，与本节 1–3 层互补。
+
+详见 [`OPERABILITY.md`](OPERABILITY.md)（日志与诊断包契约）及 Headless VM 模块注释。
+
+## 9. 分支与发布（架构治理）
 
 - 功能 PR → **`develop`**；仅发布候选合并 → **`master`**。
 - Workspace 版本与 `master` tag 对齐；`develop` 使用 `0.1.0` 预发布迭代。

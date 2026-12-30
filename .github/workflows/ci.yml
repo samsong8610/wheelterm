@@ -69,3 +69,6 @@ jobs:
 
       - name: cargo check gui
         run: cargo check -p wheelterm-app --features gui
+
+      - name: cargo test workspace
+        run: cargo test --workspace
