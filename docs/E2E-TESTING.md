@@ -12,8 +12,8 @@
 | **E2E-04** | **独立沙箱**内 `--export-diagnostics` zip 含 `version.txt`/`doctor.txt`，**绝不**打包 6 类敏感占位文件 | OPERABILITY §诊断包 |
 | **E2E-05a** | **全新沙箱**（无 `secrets.vault.json`）：GUI 启动、标题含 WheelTerm、进程存活 ≥5s、无 crash、全窗口截图 `wheelterm-windows-first-run.png`（首次运行保险库向导） | MVP 可启动验收 |
 | **E2E-05b** | **已有保险库沙箱**（含 `secrets.vault.json`）：GUI 启动并存活、无 crash、全窗口截图 `wheelterm-windows-locked.png`（`WheelTerm Locked` 遮罩） | 保险库锁定路径 |
-| **E2E-06** | 在 05a 进程上点击 **Use System Keyring Only**：不创建 `secrets.vault.json`、进入 Welcome 工作区、截图 `wheelterm-windows-welcome.png` | 首次运行 Keyring 路径 |
-| **E2E-07** | `Ctrl+Shift+P` 打开命令面板并截图 `wheelterm-windows-palette.png`，`Escape` 关闭后进程仍健康 | 命令面板快捷键 |
+| **E2E-06** | 在 05a 进程上点击 **Use System Keyring Only**（内存态 opt-out，**无** marker 文件）：不创建 `secrets.vault.json`、截图 `wheelterm-windows-welcome.png` **SHA-256 必须与 first-run 不同** | 首次运行 Keyring 路径 |
+| **E2E-07** | `Ctrl+Shift+P` 打开命令面板并截图 `wheelterm-windows-palette.png`（**SHA-256 必须与 welcome 不同**），`Escape` 后进程健康 | 命令面板快捷键 |
 | **E2E-08** | 干净关闭 GUI： `logs/crashes/` 为 0、`logs/app/wheelterm.*` 含正常启动与 profile bootstrap 日志、无 panic/fatal | 可运维退出与日志 |
 
 脚本路径：

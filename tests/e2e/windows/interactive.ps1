@@ -6,7 +6,8 @@ function Invoke-WheelTermInteractiveJourneys {
         [System.Diagnostics.Process]$Process,
         [IntPtr]$WindowHandle,
         [string]$SandboxRoot,
-        [string]$ArtifactsDir
+        [string]$ArtifactsDir,
+        [string]$FirstRunScreenshotPath
     )
 
     if ($null -eq $Process) {
@@ -18,34 +19,55 @@ function Invoke-WheelTermInteractiveJourneys {
 
     $vaultPath = Join-Path $SandboxRoot 'secrets.vault.json'
     $crashDir = Join-Path $SandboxRoot 'logs\crashes'
+    $firstRunHash = Get-FileSha256Hex -Path $FirstRunScreenshotPath
+    $welcomeShot = Join-Path $ArtifactsDir 'wheelterm-windows-welcome.png'
+    $paletteShot = Join-Path $ArtifactsDir 'wheelterm-windows-palette.png'
+    $script:e2e06ModalDismissed = $false
 
-    # E2E-06
+    # E2E-06 — keyring-only opt-out; vault_gate.apply_keyring_only_skip() is in-memory only (no marker file).
     try {
         $e2e06Ok = $false
         $e2e06Detail = ''
         if ($WindowHandle -eq [IntPtr]::Zero -or $Process.HasExited) {
             $e2e06Detail = 'no live GUI process from E2E-05a'
         }
+        elseif (-not $firstRunHash) {
+            $e2e06Detail = "missing first-run baseline PNG: $FirstRunScreenshotPath"
+        }
         else {
+            Write-Host "       E2E-06 first-run SHA-256: $firstRunHash"
             Focus-WheelTermWindow -WindowHandle $WindowHandle -ProcessId $Process.Id
             Start-Sleep -Milliseconds 400
-            $clicked = Invoke-VaultSetupSkipKeyringClick -WindowHandle $WindowHandle
-            if (-not $clicked) {
-                $e2e06Detail = 'could not deliver click to Use System Keyring Only'
+            $dismissed = Invoke-VaultSetupSkipKeyringClick -WindowHandle $WindowHandle -BaselineScreenshotPath $FirstRunScreenshotPath
+            Start-Sleep -Seconds 2
+            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $welcomeShot
+            $welcomeHash = Get-FileSha256Hex -Path $welcomeShot
+            Write-Host "       E2E-06 welcome SHA-256: $welcomeHash"
+
+            $vaultExists = Test-Path -LiteralPath $vaultPath
+            $crashCount = @(Get-ChildItem -LiteralPath $crashDir -File -ErrorAction SilentlyContinue).Count
+            $stillUp = -not $Process.HasExited
+            $visualChanged = ($null -ne $welcomeHash) -and ($welcomeHash -ne $firstRunHash)
+
+            if (-not $visualChanged) {
+                $e2e06Detail = "vault setup modal still visible (welcome SHA-256 equals first-run: $welcomeHash)"
+            }
+            elseif (-not $dismissed) {
+                $e2e06Detail = 'click retries exhausted before PNG changed (unexpected)'
+            }
+            elseif (-not $stillUp) {
+                $e2e06Detail = 'process exited after keyring opt-out'
+            }
+            elseif ($vaultExists) {
+                $e2e06Detail = 'secrets.vault.json was created (expected keyring-only, in-memory only)'
+            }
+            elseif ($crashCount -gt 0) {
+                $e2e06Detail = "crash file(s) after opt-out: $crashCount"
             }
             else {
-                Start-Sleep -Seconds 2
-                $vaultExists = Test-Path -LiteralPath $vaultPath
-                $crashCount = @(Get-ChildItem -LiteralPath $crashDir -File -ErrorAction SilentlyContinue).Count
-                $stillUp = -not $Process.HasExited
-                $e2e06Ok = $stillUp -and (-not $vaultExists) -and ($crashCount -eq 0)
-                if (-not $stillUp) { $e2e06Detail = 'process exited after keyring opt-out' }
-                elseif ($vaultExists) { $e2e06Detail = 'secrets.vault.json was created (expected keyring-only, no vault file)' }
-                elseif ($crashCount -gt 0) { $e2e06Detail = "crash file(s) after opt-out: $crashCount" }
-                else { $e2e06Detail = 'keyring-only opt-out; no secrets.vault.json; process healthy' }
-
-                $welcomeShot = Join-Path $ArtifactsDir 'wheelterm-windows-welcome.png'
-                Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $welcomeShot
+                $e2e06Ok = $true
+                $script:e2e06ModalDismissed = $true
+                $e2e06Detail = "modal dismissed (hash changed); no secrets.vault.json; sha welcome=$welcomeHash"
             }
         }
         Write-ScenarioResult -Id 'E2E-06' -Name 'First-run Keyring-only → Welcome workspace' -Pass:$e2e06Ok -Detail $e2e06Detail
@@ -54,26 +76,48 @@ function Invoke-WheelTermInteractiveJourneys {
         Write-ScenarioResult -Id 'E2E-06' -Name 'First-run Keyring-only → Welcome workspace' -Pass:$false -Detail $_.Exception.Message
     }
 
-    # E2E-07
+  $welcomeHashFor07 = Get-FileSha256Hex -Path $welcomeShot
+
+    # E2E-07 — command palette (blocked while vault_gate.needs_initial_setup())
     try {
         $e2e07Ok = $false
         $e2e07Detail = ''
-        if ($WindowHandle -eq [IntPtr]::Zero -or $Process.HasExited) {
+        if (-not $script:e2e06ModalDismissed) {
+            $e2e07Detail = 'skipped: E2E-06 did not dismiss vault setup modal'
+        }
+        elseif ($WindowHandle -eq [IntPtr]::Zero -or $Process.HasExited) {
             $e2e07Detail = 'no live GUI for palette test'
+        }
+        elseif (-not $welcomeHashFor07) {
+            $e2e07Detail = 'missing welcome PNG baseline for palette visual assert'
         }
         else {
             Focus-WheelTermWindow -WindowHandle $WindowHandle -ProcessId $Process.Id
             Start-Sleep -Milliseconds 300
             Send-WindowKeyChord -WindowHandle $WindowHandle -Chord 'Ctrl+Shift+P'
             Start-Sleep -Seconds 1
-            $paletteShot = Join-Path $ArtifactsDir 'wheelterm-windows-palette.png'
             Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $paletteShot
+            $paletteHash = Get-FileSha256Hex -Path $paletteShot
+            Write-Host "       E2E-07 welcome SHA-256: $welcomeHashFor07"
+            Write-Host "       E2E-07 palette SHA-256: $paletteHash"
+
+            $visualChanged = ($null -ne $paletteHash) -and ($paletteHash -ne $welcomeHashFor07)
             Send-WindowKeyChord -WindowHandle $WindowHandle -Chord 'Escape'
             Start-Sleep -Milliseconds 500
             $Process.Refresh()
             $crashCount = @(Get-ChildItem -LiteralPath $crashDir -File -ErrorAction SilentlyContinue).Count
-            $e2e07Ok = (-not $Process.HasExited) -and ($crashCount -eq 0)
-            $e2e07Detail = if ($e2e07Ok) { 'palette opened; Escape dismissed; process healthy' } else { "after Escape: exited=$($Process.HasExited); crashes=$crashCount" }
+            $healthy = (-not $Process.HasExited) -and ($crashCount -eq 0)
+
+            if (-not $visualChanged) {
+                $e2e07Detail = "command palette did not open (palette SHA-256 equals welcome: $paletteHash)"
+            }
+            elseif (-not $healthy) {
+                $e2e07Detail = "after Escape: exited=$($Process.HasExited); crashes=$crashCount"
+            }
+            else {
+                $e2e07Ok = $true
+                $e2e07Detail = "palette visible (hash changed); Escape OK; sha palette=$paletteHash"
+            }
         }
         Write-ScenarioResult -Id 'E2E-07' -Name 'Command palette (Ctrl+Shift+P) & Escape' -Pass:$e2e07Ok -Detail $e2e07Detail
     }
@@ -123,20 +167,44 @@ function Invoke-WheelTermInteractiveJourneys {
 }
 
 function Invoke-VaultSetupSkipKeyringClick {
-    param([IntPtr]$WindowHandle)
+    param(
+        [IntPtr]$WindowHandle,
+        [string]$BaselineScreenshotPath
+    )
     Initialize-Win32WindowHelpers
     $client = [Win32WindowHelper]::GetClientSize($WindowHandle)
-    if ($client.Width -le 0 -or $client.Height -le 0) { return $false }
-    # vault-setup modal: centered ~400px card; "Use System Keyring Only" is the right-hand button.
-    $x = [int]($client.Width * 0.58)
-    $y = [int]($client.Height * 0.66)
-    foreach ($attempt in 1..3) {
-        if (Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $x -ClientY $y) {
-            Start-Sleep -Milliseconds 350
+    if ($client.Width -le 0 -or $client.Height -le 0) {
+        Write-Host '       [vault-skip] invalid client size'
+        return $false
+    }
+
+    $baselineHash = Get-FileSha256Hex -Path $BaselineScreenshotPath
+    $tempProbe = Join-Path ([System.IO.Path]::GetTempPath()) ("wheelterm-click-probe-" + [guid]::NewGuid().ToString('n') + '.png')
+
+    # Calibrated from 1040x759 first-run capture: skip button center ≈ 53.5% × 67.6% of client area.
+    $targets = @(
+        @{ XRatio = 0.535; YRatio = 0.676; Tag = 'calibrated-center' }
+        @{ XRatio = 0.545; YRatio = 0.672; Tag = 'center+right' }
+        @{ XRatio = 0.525; YRatio = 0.680; Tag = 'center+down' }
+        @{ XRatio = 0.535; YRatio = 0.662; Tag = 'center+up' }
+    )
+
+    foreach ($t in $targets) {
+        $x = [int]([Math]::Round($client.Width * $t.XRatio))
+        $y = [int]([Math]::Round($client.Height * $t.YRatio))
+        Write-Host "       [vault-skip] attempt $($t.Tag) client=($x,$y) ratios=$($t.XRatio),$($t.YRatio)"
+        Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $x -ClientY $y -Label "vault-skip-$($t.Tag)"
+        Start-Sleep -Milliseconds 700
+        Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $tempProbe
+        $probeHash = Get-FileSha256Hex -Path $tempProbe
+        if ($probeHash -and $baselineHash -and ($probeHash -ne $baselineHash)) {
+            Write-Host "       [vault-skip] visual change detected after $($t.Tag) (sha $probeHash)"
+            Remove-Item -LiteralPath $tempProbe -Force -ErrorAction SilentlyContinue
             return $true
         }
-        $x += 8
-        Start-Sleep -Milliseconds 200
     }
+
+    Remove-Item -LiteralPath $tempProbe -Force -ErrorAction SilentlyContinue
+    Write-Host '       [vault-skip] no visual change after all click targets'
     return $false
 }

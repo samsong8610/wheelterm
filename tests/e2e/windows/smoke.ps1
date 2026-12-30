@@ -208,6 +208,15 @@ public static class Win32WindowHelper {
     public static extern bool ScreenToClient(IntPtr hWnd, ref WinPoint lpPoint);
     [DllImport("user32.dll")]
     public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll")]
+    public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")]
+    public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    public const int SM_CXSCREEN = 0;
+    public const int SM_CYSCREEN = 1;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct INPUT {
@@ -249,9 +258,39 @@ public static class Win32WindowHelper {
     public static IntPtr MakeLParam(int x, int y) {
         return new IntPtr((y << 16) | (x & 0xFFFF));
     }
+
+    public static bool TryGetWindowRects(IntPtr hWnd, out WinRect windowRect, out WinRect clientRect) {
+        windowRect = default(WinRect);
+        clientRect = default(WinRect);
+        if (hWnd == IntPtr.Zero) return false;
+        return GetWindowRect(hWnd, out windowRect) && GetClientRect(hWnd, out clientRect);
+    }
 }
 "@
     }
+}
+
+function Get-FileSha256Hex {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Get-WindowGeometryLogLine {
+    param([IntPtr]$WindowHandle)
+    Initialize-Win32WindowHelpers
+    $wr = New-Object WinRect
+    $cr = New-Object WinRect
+    if (-not [Win32WindowHelper]::TryGetWindowRects($WindowHandle, [ref]$wr, [ref]$cr)) {
+        return 'window geometry unavailable'
+    }
+    $smX = [Win32WindowHelper]::GetSystemMetrics([Win32WindowHelper]::SM_CXSCREEN)
+    $smY = [Win32WindowHelper]::GetSystemMetrics([Win32WindowHelper]::SM_CYSCREEN)
+    return (
+        "hwnd=$WindowHandle window=[$($wr.Left),$($wr.Top)]-[$($wr.Right),$($wr.Bottom)] " +
+        "($($wr.Width)x$($wr.Height)) client=$($cr.Width)x$($cr.Height) " +
+        "screenMetrics=${smX}x${smY}"
+    )
 }
 
 function Find-ProcessMainWindow {
@@ -350,21 +389,46 @@ function Send-WindowClientClick {
     param(
         [IntPtr]$WindowHandle,
         [int]$ClientX,
-        [int]$ClientY
+        [int]$ClientY,
+        [string]$Label = 'click'
     )
     Initialize-Win32WindowHelpers
     if ($WindowHandle -eq [IntPtr]::Zero) { return $false }
+
+    Write-Host "       [$Label] $(Get-WindowGeometryLogLine -WindowHandle $WindowHandle)"
+    Write-Host "       [$Label] target client=($ClientX,$ClientY)"
+
     [void][Win32WindowHelper]::SetForegroundWindow($WindowHandle)
-    Start-Sleep -Milliseconds 120
+    Start-Sleep -Milliseconds 150
+
     $pt = New-Object WinPoint
     $pt.X = $ClientX
     $pt.Y = $ClientY
     [void][Win32WindowHelper]::ClientToScreen($WindowHandle, [ref]$pt)
+    Write-Host "       [$Label] screen=($($pt.X),$($pt.Y))"
 
-    $screen = Get-PrimaryScreenSize
-    $absX = [int](($pt.X * 65535) / [Math]::Max(1, ($screen.Width - 1)))
-    $absY = [int](($pt.Y * 65535) / [Math]::Max(1, ($screen.Height - 1)))
+    # 1) SetCursorPos + mouse_event (most reliable on windows-latest GUI runners)
+    [void][Win32WindowHelper]::SetCursorPos($pt.X, $pt.Y)
+    Start-Sleep -Milliseconds 40
+    [Win32WindowHelper]::mouse_event(
+        [Win32WindowHelper]::MOUSEEVENTF_LEFTDOWN,
+        0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 30
+    [Win32WindowHelper]::mouse_event(
+        [Win32WindowHelper]::MOUSEEVENTF_LEFTUP,
+        0, 0, 0, [UIntPtr]::Zero)
 
+    # 2) WM_LBUTTON* directly on the hwnd (GPUI often receives these)
+    $lp = [Win32WindowHelper]::MakeLParam($ClientX, $ClientY)
+    $mkL = [IntPtr]::new(1)
+    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_LBUTTONDOWN, $mkL, $lp)
+    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_LBUTTONUP, [IntPtr]::Zero, $lp)
+
+    # 3) SendInput normalized to GetSystemMetrics (fallback)
+    $smX = [Win32WindowHelper]::GetSystemMetrics([Win32WindowHelper]::SM_CXSCREEN)
+    $smY = [Win32WindowHelper]::GetSystemMetrics([Win32WindowHelper]::SM_CYSCREEN)
+    $absX = [int](($pt.X * 65535) / [Math]::Max(1, ($smX - 1)))
+    $absY = [int](($pt.Y * 65535) / [Math]::Max(1, ($smY - 1)))
     $down = New-Object Win32WindowHelper+INPUT
     $down.type = [Win32WindowHelper]::INPUT_MOUSE
     $down.U.mi.dx = $absX
@@ -376,11 +440,7 @@ function Send-WindowClientClick {
     $up.U.mi.dy = $absY
     $up.U.mi.dwFlags = [Win32WindowHelper]::MOUSEEVENTF_ABSOLUTE -bor [Win32WindowHelper]::MOUSEEVENTF_MOVE -bor [Win32WindowHelper]::MOUSEEVENTF_LEFTUP
     $sent = [Win32WindowHelper]::SendInput(2, @($down, $up), [System.Runtime.InteropServices.Marshal]::SizeOf([type][Win32WindowHelper+INPUT]))
-    if ($sent -lt 2) {
-        $lp = [Win32WindowHelper]::MakeLParam($ClientX, $ClientY)
-        [void][Win32WindowHelper]::PostMessage($WindowHandle, [Win32WindowHelper]::WM_LBUTTONDOWN, [IntPtr]::Zero, $lp)
-        [void][Win32WindowHelper]::PostMessage($WindowHandle, [Win32WindowHelper]::WM_LBUTTONUP, [IntPtr]::Zero, $lp)
-    }
+    Write-Host "       [$Label] SendInput events=$sent normalized=($absX,$absY)"
     return $true
 }
 
@@ -644,6 +704,7 @@ finally {
 $sandboxFresh = New-WheelTermSandbox -SourceExe $ExePath
 $interactiveProc = $null
 $interactiveHwnd = [IntPtr]::Zero
+$firstRunShot = Join-Path $artifactsFull 'wheelterm-windows-first-run.png'
 try {
     $crashDir = Join-Path $sandboxFresh.Root 'logs\crashes'
     if (Test-Path -LiteralPath $crashDir) {
@@ -713,7 +774,7 @@ finally {
 # E2E-06 .. E2E-08 — interactive journeys on fresh-sandbox process
 . (Join-Path $PSScriptRoot 'interactive.ps1')
 try {
-    Invoke-WheelTermInteractiveJourneys -Process $interactiveProc -WindowHandle $interactiveHwnd -SandboxRoot $sandboxFresh.Root -ArtifactsDir $artifactsFull
+    Invoke-WheelTermInteractiveJourneys -Process $interactiveProc -WindowHandle $interactiveHwnd -SandboxRoot $sandboxFresh.Root -ArtifactsDir $artifactsFull -FirstRunScreenshotPath $firstRunShot
 }
 catch {
     Write-ScenarioResult -Id 'E2E-06' -Name 'First-run Keyring-only → Welcome workspace' -Pass:$false -Detail $_.Exception.Message
