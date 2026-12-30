@@ -13,7 +13,9 @@ use wheelterm_core::{CoreError, CoreResult, Profile, ProfileGroup, ProfileId, Tr
 use crate::quick_commands::{QuickCommand, QuickCommandGroup};
 use crate::ProfileStore;
 
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
+
+type WorkspaceLayoutRow = (String, String, String, String, i32);
 
 #[derive(Debug)]
 struct SqliteInner {
@@ -63,7 +65,7 @@ impl SqliteProfileStore {
         if count == 0 {
             conn.execute_batch(
                 "
-                INSERT INTO schema_version (version) VALUES (2);
+                INSERT INTO schema_version (version) VALUES (3);
                 CREATE TABLE profile_groups (
                     id TEXT PRIMARY KEY NOT NULL,
                     name TEXT NOT NULL,
@@ -98,6 +100,7 @@ impl SqliteProfileStore {
                     layout_json TEXT NOT NULL,
                     open_profiles_json TEXT NOT NULL,
                     tab_titles_json TEXT NOT NULL DEFAULT '[]',
+                    chrome_json TEXT NOT NULL DEFAULT '{}',
                     schema_version INTEGER NOT NULL DEFAULT 1
                 );
                 ",
@@ -140,6 +143,15 @@ impl SqliteProfileStore {
                     schema_version INTEGER NOT NULL DEFAULT 1
                 );
                 UPDATE schema_version SET version = 2;
+                ",
+            )
+            .map_err(sqlite_err)?;
+        }
+        if version < 3 {
+            conn.execute_batch(
+                "
+                ALTER TABLE workspace_layout ADD COLUMN chrome_json TEXT NOT NULL DEFAULT '{}';
+                UPDATE schema_version SET version = 3;
                 ",
             )
             .map_err(sqlite_err)?;
@@ -286,28 +298,36 @@ impl SqliteProfileStore {
         layout_json: &str,
         open_profiles_json: &str,
         tab_titles_json: &str,
+        chrome_json: &str,
         schema_version: i32,
     ) -> CoreResult<()> {
         let conn = self.conn()?;
         conn.execute(
-            "INSERT INTO workspace_layout (id, layout_json, open_profiles_json, tab_titles_json, schema_version)
-             VALUES ('default', ?1, ?2, ?3, ?4)
+            "INSERT INTO workspace_layout (id, layout_json, open_profiles_json, tab_titles_json, chrome_json, schema_version)
+             VALUES ('default', ?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(id) DO UPDATE SET
                layout_json=excluded.layout_json,
                open_profiles_json=excluded.open_profiles_json,
                tab_titles_json=excluded.tab_titles_json,
+               chrome_json=excluded.chrome_json,
                schema_version=excluded.schema_version",
-            params![layout_json, open_profiles_json, tab_titles_json, schema_version],
+            params![
+                layout_json,
+                open_profiles_json,
+                tab_titles_json,
+                chrome_json,
+                schema_version
+            ],
         )
         .map_err(sqlite_err)?;
         Ok(())
     }
 
-    pub fn load_workspace_layout(&self) -> CoreResult<Option<(String, String, String, i32)>> {
+    pub fn load_workspace_layout(&self) -> CoreResult<Option<WorkspaceLayoutRow>> {
         let conn = self.conn()?;
         let mut stmt = conn
             .prepare(
-                "SELECT layout_json, open_profiles_json, tab_titles_json, schema_version
+                "SELECT layout_json, open_profiles_json, tab_titles_json, chrome_json, schema_version
                  FROM workspace_layout WHERE id = 'default' LIMIT 1",
             )
             .map_err(sqlite_err)?;
@@ -316,8 +336,9 @@ impl SqliteProfileStore {
             let layout: String = row.get(0).map_err(sqlite_err)?;
             let profiles: String = row.get(1).map_err(sqlite_err)?;
             let titles: String = row.get(2).map_err(sqlite_err)?;
-            let schema: i32 = row.get(3).map_err(sqlite_err)?;
-            return Ok(Some((layout, profiles, titles, schema)));
+            let chrome: String = row.get(3).map_err(sqlite_err)?;
+            let schema: i32 = row.get(4).map_err(sqlite_err)?;
+            return Ok(Some((layout, profiles, titles, chrome, schema)));
         }
         Ok(None)
     }

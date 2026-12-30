@@ -7,8 +7,9 @@ use wheelterm_core::ProfileId;
 use wheelterm_storage::SqliteProfileStore;
 
 use crate::vm::dock_state::{DockNode, DockSessionRegistry};
+use crate::vm::shell_chrome::{ChromeLayoutState, UiZoomState};
 
-pub const WORKSPACE_SCHEMA_VERSION: u32 = 1;
+pub const WORKSPACE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PersistedWorkspace {
@@ -16,6 +17,10 @@ pub struct PersistedWorkspace {
     pub layout: DockNode,
     pub open_profile_ids: Vec<ProfileId>,
     pub tab_titles: Vec<(Uuid, String)>,
+    #[serde(default)]
+    pub chrome: ChromeLayoutState,
+    #[serde(default)]
+    pub ui_zoom: UiZoomState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +55,8 @@ impl LayoutRestoreController {
             layout: registry.layout.clone(),
             open_profile_ids,
             tab_titles,
+            chrome: ChromeLayoutState::default(),
+            ui_zoom: UiZoomState::new(),
         }
     }
 
@@ -90,24 +97,39 @@ impl LayoutRestoreController {
     pub fn persist(
         store: &SqliteProfileStore,
         registry: &DockSessionRegistry,
+        chrome: &ChromeLayoutState,
+        ui_zoom: &UiZoomState,
     ) -> wheelterm_core::CoreResult<()> {
-        let snap = Self::capture(registry);
+        let mut snap = Self::capture(registry);
+        snap.chrome = chrome.clone();
+        snap.ui_zoom = *ui_zoom;
         let layout_json = serde_json::to_string(&snap.layout)
             .map_err(|e| wheelterm_core::CoreError::Storage(e.to_string()))?;
         let profiles_json = serde_json::to_string(&snap.open_profile_ids)
             .map_err(|e| wheelterm_core::CoreError::Storage(e.to_string()))?;
         let titles_json = serde_json::to_string(&snap.tab_titles)
             .map_err(|e| wheelterm_core::CoreError::Storage(e.to_string()))?;
+        #[derive(Serialize)]
+        struct ChromeBlob<'a> {
+            chrome: &'a ChromeLayoutState,
+            ui_zoom: &'a UiZoomState,
+        }
+        let chrome_json = serde_json::to_string(&ChromeBlob {
+            chrome: &snap.chrome,
+            ui_zoom: &snap.ui_zoom,
+        })
+        .map_err(|e| wheelterm_core::CoreError::Storage(e.to_string()))?;
         store.save_workspace_layout(
             &layout_json,
             &profiles_json,
             &titles_json,
+            &chrome_json,
             snap.schema_version as i32,
         )
     }
 
     pub fn load_from_store(store: &SqliteProfileStore) -> wheelterm_core::CoreResult<Option<Self>> {
-        let Some((layout_json, profiles_json, titles_json, schema_version)) =
+        let Some((layout_json, profiles_json, titles_json, chrome_json, schema_version)) =
             store.load_workspace_layout()?
         else {
             return Ok(None);
@@ -118,11 +140,22 @@ impl LayoutRestoreController {
             .map_err(|e| wheelterm_core::CoreError::Storage(e.to_string()))?;
         let tab_titles: Vec<(Uuid, String)> = serde_json::from_str(&titles_json)
             .map_err(|e| wheelterm_core::CoreError::Storage(e.to_string()))?;
+        #[derive(Deserialize)]
+        struct ChromeBlob {
+            #[serde(default)]
+            chrome: ChromeLayoutState,
+            #[serde(default)]
+            ui_zoom: UiZoomState,
+        }
+        let blob: ChromeBlob = serde_json::from_str(&chrome_json)
+            .map_err(|e| wheelterm_core::CoreError::Storage(e.to_string()))?;
         Ok(Some(Self::load(PersistedWorkspace {
             schema_version: schema_version as u32,
             layout,
             open_profile_ids,
             tab_titles,
+            chrome: blob.chrome,
+            ui_zoom: blob.ui_zoom,
         })))
     }
 }
@@ -149,7 +182,13 @@ mod tests {
         let pid = Uuid::new_v4();
         let mut reg = DockSessionRegistry::default();
         reg.open_tab(pid, "persist-me");
-        LayoutRestoreController::persist(&store, &reg).unwrap();
+        LayoutRestoreController::persist(
+            &store,
+            &reg,
+            &ChromeLayoutState::default(),
+            &UiZoomState::new(),
+        )
+        .unwrap();
         let loaded = LayoutRestoreController::load_from_store(&store)
             .unwrap()
             .expect("snapshot");

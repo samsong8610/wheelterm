@@ -1,5 +1,9 @@
 # WheelTerm 架构说明
 
+## 相关文档
+
+- **[总体 UI 设计规范（v1.0）](./UI-DESIGN.md)**：标准桌面壳层（Menu / Toolbar / Activity Rail / Sidebar / Pane / Status Bar）、双层主题 Token、全局 Keymap Registry 与 U1–U3 路线图。
+
 ## 1. 设计原则
 
 1. **连接 ≠ 终端**：`ConnectionProvider` 建立传输与会话句柄；`TerminalSession` 只关心字节流与尺寸。
