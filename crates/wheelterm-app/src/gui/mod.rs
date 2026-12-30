@@ -312,7 +312,7 @@ impl AppState {
         let mut base = dock_shell::main_column_from_layout(
             &self.connection_flow.dock,
             &self.terminals,
-            panel_handle(self.welcome.clone()),
+            &self.welcome,
             span,
             cx,
         );
@@ -505,7 +505,9 @@ impl AppState {
         profile.id = Uuid::new_v4();
         profile.name = format!("{} copy", profile.name);
         let rt = tokio::runtime::Runtime::new().unwrap();
-        if let Err(err) = rt.block_on(self.profile_service.profiles.save_profile(&profile)) {
+        if let Err(err) =
+            rt.block_on(async { self.profile_service.profiles.save_profile(&profile).await })
+        {
             self.status = format!("Duplicate failed: {err}");
         } else {
             self.status = format!("Duplicated profile {}", profile.name);

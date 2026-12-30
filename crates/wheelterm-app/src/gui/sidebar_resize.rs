@@ -38,13 +38,13 @@ where
         .bg(if active { theme.primary } else { theme.border })
         .on_mouse_down(MouseButton::Left, {
             let on_press = on_press.clone();
-            cx.listener(move |state, event, window, cx| {
+            cx.listener(move |state, event: &gpui_kit::MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 on_press(
                     state,
                     SidebarDragPayload {
                         width_at_press: 0.0,
-                        press_x: event.position.x.0,
+                        press_x: f32::from(event.position.x),
                     },
                     window,
                     cx,
@@ -54,7 +54,7 @@ where
         .on_drag((), |_, _, _, cx| cx.new(|_| Empty))
         .on_drag_move(cx.listener(
             move |state, event: &gpui_kit::DragMoveEvent<()>, window, cx| {
-                on_drag_move(state, event.event.position.x.0, window, cx);
+                on_drag_move(state, f32::from(event.event.position.x), window, cx);
             },
         ))
         .on_mouse_up(MouseButton::Left, {

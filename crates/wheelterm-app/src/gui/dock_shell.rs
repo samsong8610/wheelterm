@@ -1,16 +1,16 @@
 //! Resizable sidebar column + flexible terminal workspace.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
-use gpui_kit::component::dock::{panel_handle, DockLayout, PanelView};
+use gpui_kit::component::dock::{panel_handle, DockLayout};
 use gpui_kit::{px, App, Entity, Pixels};
+use std::collections::HashMap;
 
 use super::session_sidebar::SessionSidebar;
 use super::sftp_panel::SftpPanel;
 use super::terminal_view::TerminalPanel;
 use super::tunnel_dock::TunnelDockPanel;
+use super::welcome_panel::WelcomePanel;
 use crate::vm::{ActivityRailView, ChromeLayoutState, DockNode, DockSessionRegistry, SplitAxis};
+use gpui_kit::Entity;
 
 pub fn workspace_shell(
     chrome: &ChromeLayoutState,
@@ -34,7 +34,7 @@ pub fn workspace_shell(
 pub fn main_column_from_layout(
     registry: &DockSessionRegistry,
     terminals: &HashMap<usize, Entity<TerminalPanel>>,
-    welcome: Arc<dyn PanelView>,
+    welcome: &Entity<WelcomePanel>,
     workspace_span_px: f32,
     cx: &App,
 ) -> DockLayout {
@@ -52,14 +52,15 @@ fn layout_from_node(
     node: &DockNode,
     registry: &DockSessionRegistry,
     terminals: &HashMap<usize, Entity<TerminalPanel>>,
-    welcome: Arc<dyn PanelView>,
+    welcome: &Entity<WelcomePanel>,
     span_px: f32,
     cx: &App,
 ) -> DockLayout {
+    let welcome_view = panel_handle(welcome.clone());
     match node {
         DockNode::Tabs { tab_ids, active } => {
             let mut tabs = DockLayout::tabs().active_index(*active);
-            tabs = tabs.panel_view(welcome.clone(), cx);
+            tabs = tabs.panel_view(welcome_view.clone(), cx);
             for tab_id in tab_ids {
                 if let Some(tab) = registry.tabs.get(tab_id) {
                     if let Some(term) = terminals.get(&tab.slot) {
@@ -75,8 +76,7 @@ fn layout_from_node(
             first,
             second,
         } => {
-            let first_layout =
-                layout_from_node(first, registry, terminals, welcome.clone(), span_px, cx);
+            let first_layout = layout_from_node(first, registry, terminals, welcome, span_px, cx);
             let second_layout = layout_from_node(second, registry, terminals, welcome, span_px, cx);
             let first_size = match axis {
                 SplitAxis::Horizontal => Some(px((span_px * ratio).max(200.0))),

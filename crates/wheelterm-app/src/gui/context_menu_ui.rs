@@ -53,12 +53,12 @@ where
                     .shadow_md()
                     .py_1()
                     .on_mouse_down(MouseButton::Left, |_, _, _| {})
-                    .children(menu.items.iter().map(|item| {
+                    .children(menu.items.iter().enumerate().map(|(idx, item)| {
                         let action = item.id;
                         let enabled = item.enabled;
                         let hint = item.shortcut_hint.clone();
                         div()
-                            .id(("ctx-item", item.label))
+                            .id(format!("ctx-item-{idx}"))
                             .flex()
                             .justify_between()
                             .gap_4()

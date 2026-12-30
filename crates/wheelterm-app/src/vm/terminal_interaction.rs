@@ -160,8 +160,10 @@ mod tests {
 
     #[test]
     fn case_toggle_resets_index() {
-        let mut state = TerminalInteractionState::default();
-        state.match_index = 2;
+        let mut state = TerminalInteractionState {
+            match_index: 2,
+            ..Default::default()
+        };
         state.toggle_case_sensitive();
         assert!(state.case_sensitive);
         assert_eq!(state.match_index, 0);

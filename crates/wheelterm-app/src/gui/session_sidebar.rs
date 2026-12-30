@@ -150,11 +150,11 @@ impl Render for SessionSidebar {
                     .flex_1()
                     .min_h(px(48.))
                     .on_mouse_down(MouseButton::Right, {
-                        cx.listener(|this, event, _, cx| {
+                        cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             this.pending_context = Some(SidebarContextRequest::Blank((
-                                event.position.x.0,
-                                event.position.y.0,
+                                f32::from(event.position.x),
+                                f32::from(event.position.y),
                             )));
                             cx.notify();
                         })
@@ -183,10 +183,10 @@ fn render_row(
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, {
-                cx.listener(move |this, event, _, cx| {
+                cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
                     this.pending_context = Some(SidebarContextRequest::Group(
                         gid,
-                        (event.position.x.0, event.position.y.0),
+                        (f32::from(event.position.x), f32::from(event.position.y)),
                     ));
                     cx.notify();
                 })
@@ -203,10 +203,10 @@ fn render_row(
                 this.click_profile(pid, cx);
             }))
             .on_mouse_down(MouseButton::Right, {
-                cx.listener(move |this, event, _, cx| {
+                cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
                     this.pending_context = Some(SidebarContextRequest::Profile(
                         pid,
-                        (event.position.x.0, event.position.y.0),
+                        (f32::from(event.position.x), f32::from(event.position.y)),
                     ));
                     cx.notify();
                 })
