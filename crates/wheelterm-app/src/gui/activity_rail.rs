@@ -1,6 +1,5 @@
 //! Vertical activity rail (Sessions / Tunnels / SFTP).
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, MouseButton};

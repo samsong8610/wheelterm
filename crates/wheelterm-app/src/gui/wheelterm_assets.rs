@@ -32,8 +32,8 @@ impl AssetSource for WheeltermAssets {
 
 #[cfg(all(test, feature = "gui"))]
 mod tests {
-    use super::chrome_icons::all_chrome_icon_paths;
     use super::*;
+    use crate::gui::chrome_icons::all_chrome_icon_paths;
 
     #[test]
     fn every_chrome_icon_path_loads_non_empty_svg() {
