@@ -147,7 +147,9 @@ impl Render for TunnelDockPanel {
                     .child("Refresh stats"),
             )
             .children(rows.into_iter().enumerate().map(|(idx, row)| {
-                let rule = row.rule.clone();
+                let rule_for_start = row.rule.clone();
+                let rule_for_stop = row.rule.clone();
+                let rule_for_delete = row.rule.clone();
                 let summary = TunnelPanelModel::rule_summary(&row.rule);
                 let label = TunnelPanelModel::rule_kind_label(&row.rule);
                 let running = row.active;
@@ -184,8 +186,9 @@ impl Render for TunnelDockPanel {
                                     .id(format!("tunnel-start-{idx}"))
                                     .cursor_pointer()
                                     .when(!running, |el| {
+                                        let rule_for_start = rule_for_start.clone();
                                         el.on_click(cx.listener(move |this, _, _, cx| {
-                                            let draft = rule_to_draft(&rule);
+                                            let draft = rule_to_draft(&rule_for_start);
                                             this.pending = Some(TunnelPanelAction::Open(draft));
                                             cx.notify();
                                         }))
@@ -202,9 +205,10 @@ impl Render for TunnelDockPanel {
                                     .id(format!("tunnel-stop-{idx}"))
                                     .cursor_pointer()
                                     .when(running, |el| {
+                                        let rule_for_stop = rule_for_stop.clone();
                                         el.on_click(cx.listener(move |this, _, _, cx| {
                                             this.pending =
-                                                Some(TunnelPanelAction::Close(rule.clone()));
+                                                Some(TunnelPanelAction::Close(rule_for_stop));
                                             cx.notify();
                                         }))
                                     })
@@ -220,7 +224,8 @@ impl Render for TunnelDockPanel {
                                     .id(format!("close-tunnel-{idx}"))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pending = Some(TunnelPanelAction::Close(rule.clone()));
+                                        this.pending =
+                                            Some(TunnelPanelAction::Close(rule_for_delete));
                                         cx.notify();
                                     }))
                                     .child("Delete"),

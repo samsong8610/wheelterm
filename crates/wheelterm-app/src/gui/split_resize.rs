@@ -1,7 +1,7 @@
 //! Draggable split handles (4–6px hit zone) with double-click 50/50 reset.
 
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::gpui_base::InteractiveElementExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, CursorStyle, Empty, MouseButton};
 
