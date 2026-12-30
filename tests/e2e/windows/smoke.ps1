@@ -62,12 +62,13 @@ function Invoke-WheelTerm {
 
 function Test-PathStrictInside {
     param([string]$ChildPath, [string]$ParentPath)
-    $childFull = [System.IO.Path]::GetFullPath($ChildPath.Trim())
-    $parentFull = [System.IO.Path]::GetFullPath($ParentPath.TrimEnd('\', '/'))
-    if (-not $parentFull.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {
-        $parentFull += [System.IO.Path]::DirectorySeparatorChar
+    $childFull = [System.IO.Path]::GetFullPath($ChildPath.Trim().TrimEnd('\', '/'))
+    $parentFull = [System.IO.Path]::GetFullPath($ParentPath.Trim().TrimEnd('\', '/'))
+    if ($childFull.Equals($parentFull, [StringComparison]::OrdinalIgnoreCase)) {
+        return $true
     }
-    return $childFull.StartsWith($parentFull, [StringComparison]::OrdinalIgnoreCase)
+    $parentPrefix = $parentFull + [System.IO.Path]::DirectorySeparatorChar
+    return $childFull.StartsWith($parentPrefix, [StringComparison]::OrdinalIgnoreCase)
 }
 
 function Assert-NoSensitivePatterns {
