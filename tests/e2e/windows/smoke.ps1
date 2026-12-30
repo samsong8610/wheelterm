@@ -42,24 +42,21 @@ function Invoke-WheelTerm {
         [string]$WorkingDirectory,
         [string[]]$ArgumentList
     )
-    $psi = @{
-        FilePath               = $Exe
-        ArgumentList           = $ArgumentList
-        WorkingDirectory       = $WorkingDirectory
-        NoNewWindow            = $true
-        Wait                   = $true
-        PassThru               = $true
-        RedirectStandardOutput = $true
-        RedirectStandardError  = $true
+    # GUI subsystem wheelterm.exe has no console; Start-Process stream redirection fails.
+    # Native invocation lets PowerShell attach a console for CLI-only flags (--version, etc.).
+    Push-Location -LiteralPath $WorkingDirectory
+    try {
+        $stdout = (& $Exe @ArgumentList 2>&1 | Out-String)
+        $exitCode = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 0 }
     }
-    $p = Start-Process @psi
-    $stdout = $p.StandardOutput.ReadToEnd()
-    $stderr = $p.StandardError.ReadToEnd()
+    finally {
+        Pop-Location
+    }
     return [pscustomobject]@{
-        ExitCode = $p.ExitCode
+        ExitCode = $exitCode
         Stdout   = $stdout
-        Stderr   = $stderr
-        Combined = ($stdout + $stderr)
+        Stderr   = ''
+        Combined = $stdout
     }
 }
 
