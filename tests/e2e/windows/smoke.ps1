@@ -172,6 +172,8 @@ public static class Win32WindowHelper {
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     public const int PW_RENDERFULLCONTENT = 2;
+    public const uint WM_KEYDOWN = 0x0100;
+    public const uint WM_KEYUP = 0x0101;
     public const uint WM_LBUTTONDOWN = 0x0201;
     public const uint WM_LBUTTONUP = 0x0202;
     public const uint INPUT_MOUSE = 0;
@@ -201,6 +203,16 @@ public static class Win32WindowHelper {
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetFocus(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")]
     public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
@@ -223,6 +235,24 @@ public static class Win32WindowHelper {
     public const byte VK_LSHIFT = 0xA0;
     public const byte VK_P = 0x50;
     public const byte VK_ESCAPE = 0x1B;
+    public const int SW_RESTORE = 9;
+
+    public static void PrepareWindowForSyntheticInput(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return;
+        ShowWindow(hWnd, SW_RESTORE);
+        uint pidUnused;
+        uint foreThread = GetWindowThreadProcessId(hWnd, out pidUnused);
+        uint curThread = GetCurrentThreadId();
+        if (foreThread != curThread) {
+            AttachThreadInput(curThread, foreThread, true);
+        }
+        SetForegroundWindow(hWnd);
+        BringWindowToTop(hWnd);
+        SetFocus(hWnd);
+        if (foreThread != curThread) {
+            AttachThreadInput(curThread, foreThread, false);
+        }
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct INPUT {
@@ -515,7 +545,10 @@ function Send-WindowKeyChord {
 function Send-WindowPaletteHotkey {
     param([IntPtr]$WindowHandle)
     Initialize-Win32WindowHelpers
-    if ($WindowHandle -eq [IntPtr]::Zero) { return }
+    if ($WindowHandle -eq [IntPtr]::Zero) { return $false }
+
+    [Win32WindowHelper]::PrepareWindowForSyntheticInput($WindowHandle)
+    Start-Sleep -Milliseconds 120
 
     $client = [Win32WindowHelper]::GetClientSize($WindowHandle)
     $fx = [int]($client.Width * 0.50)
@@ -523,7 +556,7 @@ function Send-WindowPaletteHotkey {
     Write-Host "       [palette-hotkey] focus click client=($fx,$fy) $(Get-WindowGeometryLogLine -WindowHandle $WindowHandle)"
     Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $fx -ClientY $fy -Label 'palette-focus'
     Start-Sleep -Milliseconds 200
-    [void][Win32WindowHelper]::SetForegroundWindow($WindowHandle)
+    [Win32WindowHelper]::PrepareWindowForSyntheticInput($WindowHandle)
     Start-Sleep -Milliseconds 100
 
     Add-Type -AssemblyName System.Windows.Forms
@@ -541,6 +574,31 @@ function Send-WindowPaletteHotkey {
     Write-Host '       [palette-hotkey] keybd_event LCtrl+LShift+P'
 
     Send-WindowKeyChord -WindowHandle $WindowHandle -Chord 'Ctrl+Shift+P'
+
+    $ctrl = [IntPtr]::new(0x11)
+    $shift = [IntPtr]::new(0x10)
+    $pKey = [IntPtr]::new(0x50)
+    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_KEYDOWN, $ctrl, [IntPtr]::Zero)
+    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_KEYDOWN, $shift, [IntPtr]::Zero)
+    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_KEYDOWN, $pKey, [IntPtr]::Zero)
+    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_KEYUP, $pKey, [IntPtr]::Zero)
+    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_KEYUP, $shift, [IntPtr]::Zero)
+    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_KEYUP, $ctrl, [IntPtr]::Zero)
+    Write-Host '       [palette-hotkey] SendMessage WM_KEY* Ctrl+Shift+P'
+    return $true
+}
+
+function Invoke-StatusBarCmdPaletteClick {
+    param([IntPtr]$WindowHandle)
+    Initialize-Win32WindowHelpers
+    $client = [Win32WindowHelper]::GetClientSize($WindowHandle)
+    if ($client.Width -le 0 -or $client.Height -le 0) { return $false }
+    # status-bar #cmd-palette chip (right side of bottom bar, ~28px tall).
+    $x = [int]([Math]::Round($client.Width * 0.885))
+    $y = [int]([Math]::Round($client.Height * 0.985))
+    Write-Host "       [palette-statusbar] click client=($x,$y)"
+    Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $x -ClientY $y -Label 'cmd-palette-chip'
+    return $true
 }
 
 function Send-WindowEscapeKey {
