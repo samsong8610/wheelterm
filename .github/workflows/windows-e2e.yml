@@ -23,7 +23,7 @@ jobs:
       - name: Build release GUI binary (x86_64-pc-windows-msvc)
         run: cargo build -p wheelterm-app --features gui --release --target x86_64-pc-windows-msvc
 
-      - name: Run Windows product acceptance smoke tests
+      - name: Run Windows product acceptance smoke tests (E2E-01..08)
         shell: pwsh
         run: |
           pwsh -NoProfile -ExecutionPolicy Bypass -File tests/e2e/windows/smoke.ps1 `

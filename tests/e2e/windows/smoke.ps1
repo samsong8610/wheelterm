@@ -1,4 +1,4 @@
-# WheelTerm Windows black-box product acceptance smoke tests (E2E-01 .. E2E-05).
+# WheelTerm Windows black-box product acceptance smoke tests (E2E-01 .. E2E-08).
 # Reusable on local Windows 11 and GitHub Actions windows-latest.
 #Requires -Version 7.0
 
@@ -36,14 +36,23 @@ function Write-ScenarioResult {
     if ($Detail) { Write-Host "       $Detail" }
 }
 
+function New-WheelTermSandbox {
+    param([string]$SourceExe)
+    $sandbox = Join-Path ([System.IO.Path]::GetTempPath()) ("wheelterm-e2e-" + [guid]::NewGuid().ToString('n'))
+    New-Item -ItemType Directory -Path $sandbox -Force | Out-Null
+    Copy-Item -LiteralPath $SourceExe -Destination (Join-Path $sandbox 'wheelterm.exe')
+    return @{
+        Root = $sandbox
+        Exe  = Join-Path $sandbox 'wheelterm.exe'
+    }
+}
+
 function Invoke-WheelTerm {
     param(
         [string]$Exe,
         [string]$WorkingDirectory,
         [string[]]$ArgumentList
     )
-    # GUI subsystem wheelterm.exe has no console; Start-Process stream redirection fails.
-    # Native invocation lets PowerShell attach a console for CLI-only flags (--version, etc.).
     Push-Location -LiteralPath $WorkingDirectory
     try {
         $stdout = (& $Exe @ArgumentList 2>&1 | Out-String)
@@ -141,8 +150,42 @@ function Initialize-Win32WindowHelpers {
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+
+[StructLayout(LayoutKind.Sequential)]
+public struct WinRect {
+    public int Left, Top, Right, Bottom;
+    public int Width { get { return Math.Max(0, Right - Left); } }
+    public int Height { get { return Math.Max(0, Bottom - Top); } }
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct WinPoint {
+    public int X, Y;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct WinSize {
+    public int Width, Height;
+}
+
 public static class Win32WindowHelper {
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    public const int PW_RENDERFULLCONTENT = 2;
+    public const uint WM_KEYDOWN = 0x0100;
+    public const uint WM_KEYUP = 0x0101;
+    public const uint WM_LBUTTONDOWN = 0x0201;
+    public const uint WM_LBUTTONUP = 0x0202;
+    public const uint INPUT_MOUSE = 0;
+    public const uint INPUT_KEYBOARD = 1;
+    public const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+    public const uint MOUSEEVENTF_MOVE = 0x0001;
+    public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    public const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    public const uint KEYEVENTF_KEYUP = 0x0002;
+    public const uint KEYEVENTF_SCANCODE = 0x0008;
+    public const uint MAPVK_VK_TO_VSC = 0;
+
     [DllImport("user32.dll")]
     public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll")]
@@ -153,15 +196,147 @@ public static class Win32WindowHelper {
     public static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")]
     public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, int nFlags);
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr hWnd, out WinRect lpRect);
+    [DllImport("user32.dll")]
+    public static extern bool GetClientRect(IntPtr hWnd, out WinRect lpRect);
+    [DllImport("user32.dll")]
+    public static extern bool ClientToScreen(IntPtr hWnd, ref WinPoint lpPoint);
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetFocus(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    public static extern bool ScreenToClient(IntPtr hWnd, ref WinPoint lpPoint);
+    [DllImport("user32.dll")]
+    public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll")]
+    public static extern uint MapVirtualKey(uint uCode, uint uMapType);
+    [DllImport("user32.dll")]
+    public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")]
+    public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")]
+    public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    public const int SM_CXSCREEN = 0;
+    public const int SM_CYSCREEN = 1;
+    public const byte VK_LCONTROL = 0xA2;
+    public const byte VK_LSHIFT = 0xA0;
+    public const byte VK_P = 0x50;
+    public const byte VK_ESCAPE = 0x1B;
+    public const int SW_RESTORE = 9;
+
+    public static void PrepareWindowForSyntheticInput(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return;
+        ShowWindow(hWnd, SW_RESTORE);
+        uint pidUnused;
+        uint foreThread = GetWindowThreadProcessId(hWnd, out pidUnused);
+        uint curThread = GetCurrentThreadId();
+        if (foreThread != curThread) {
+            AttachThreadInput(curThread, foreThread, true);
+        }
+        SetForegroundWindow(hWnd);
+        BringWindowToTop(hWnd);
+        SetFocus(hWnd);
+        if (foreThread != curThread) {
+            AttachThreadInput(curThread, foreThread, false);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct INPUT {
+        public uint type;
+        public InputUnion U;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct InputUnion {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSEINPUT {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KEYBDINPUT {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    public static WinSize GetClientSize(IntPtr hWnd) {
+        WinRect r;
+        if (!GetClientRect(hWnd, out r)) return new WinSize { Width = 0, Height = 0 };
+        return new WinSize { Width = r.Width, Height = r.Height };
+    }
+
+    public static IntPtr MakeLParam(int x, int y) {
+        return new IntPtr((y << 16) | (x & 0xFFFF));
+    }
+
+    public static bool TryGetWindowRects(IntPtr hWnd, out WinRect windowRect, out WinRect clientRect) {
+        windowRect = default(WinRect);
+        clientRect = default(WinRect);
+        if (hWnd == IntPtr.Zero) return false;
+        return GetWindowRect(hWnd, out windowRect) && GetClientRect(hWnd, out clientRect);
+    }
 }
 "@
     }
 }
 
+function Get-FileSha256Hex {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Get-WindowGeometryLogLine {
+    param([IntPtr]$WindowHandle)
+    Initialize-Win32WindowHelpers
+    $wr = New-Object WinRect
+    $cr = New-Object WinRect
+    if (-not [Win32WindowHelper]::TryGetWindowRects($WindowHandle, [ref]$wr, [ref]$cr)) {
+        return 'window geometry unavailable'
+    }
+    $smX = [Win32WindowHelper]::GetSystemMetrics([Win32WindowHelper]::SM_CXSCREEN)
+    $smY = [Win32WindowHelper]::GetSystemMetrics([Win32WindowHelper]::SM_CYSCREEN)
+    return (
+        "hwnd=$WindowHandle window=[$($wr.Left),$($wr.Top)]-[$($wr.Right),$($wr.Bottom)] " +
+        "($($wr.Width)x$($wr.Height)) client=$($cr.Width)x$($cr.Height) " +
+        "screenMetrics=${smX}x${smY}"
+    )
+}
+
 function Find-ProcessMainWindow {
     param([int]$ProcessId)
     Initialize-Win32WindowHelpers
-    $found = $null
+    $script:EnumFound = $null
     $cb = [Win32WindowHelper+EnumWindowsProc]{
         param($hWnd, $lParam)
         [uint32]$pid = 0
@@ -177,9 +352,14 @@ function Find-ProcessMainWindow {
         }
         return $true
     }
-    $script:EnumFound = $null
     [void][Win32WindowHelper]::EnumWindows($cb, [IntPtr]::Zero)
     return $script:EnumFound
+}
+
+function Get-PrimaryScreenSize {
+    Add-Type -AssemblyName System.Windows.Forms
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    return @{ Width = $b.Width; Height = $b.Height }
 }
 
 function Save-WindowScreenshot {
@@ -187,18 +367,33 @@ function Save-WindowScreenshot {
         [IntPtr]$WindowHandle,
         [string]$OutputPath
     )
+    Initialize-Win32WindowHelpers
     Add-Type -AssemblyName System.Drawing
     $dir = Split-Path -Parent $OutputPath
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
 
-    $bounds = [System.Drawing.Rectangle]::new(0, 0, 1280, 720)
-    $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+    $width = 0
+    $height = 0
+    if ($WindowHandle -ne [IntPtr]::Zero) {
+        $wr = New-Object WinRect
+        if ([Win32WindowHelper]::GetWindowRect($WindowHandle, [ref]$wr)) {
+            $width = $wr.Width
+            $height = $wr.Height
+        }
+    }
+    if ($width -le 0 -or $height -le 0) {
+        $screen = Get-PrimaryScreenSize
+        $width = $screen.Width
+        $height = $screen.Height
+    }
+
+    $bmp = New-Object System.Drawing.Bitmap $width, $height
     $graphics = [System.Drawing.Graphics]::FromImage($bmp)
     try {
         if ($WindowHandle -ne [IntPtr]::Zero) {
-            $printed = [Win32WindowHelper]::PrintWindow($WindowHandle, $graphics.GetHdc(), 2)
+            $printed = [Win32WindowHelper]::PrintWindow($WindowHandle, $graphics.GetHdc(), [Win32WindowHelper]::PW_RENDERFULLCONTENT)
             $graphics.ReleaseHdc()
             if (-not $printed) {
                 $graphics.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
@@ -215,6 +410,357 @@ function Save-WindowScreenshot {
     }
 }
 
+function Focus-WheelTermWindow {
+    param(
+        [IntPtr]$WindowHandle,
+        [int]$ProcessId
+    )
+    Initialize-Win32WindowHelpers
+    if ($WindowHandle -eq [IntPtr]::Zero) {
+        $enum = Find-ProcessMainWindow -ProcessId $ProcessId
+        if ($enum) { $WindowHandle = $enum.Handle }
+    }
+    if ($WindowHandle -ne [IntPtr]::Zero) {
+        [void][Win32WindowHelper]::SetForegroundWindow($WindowHandle)
+    }
+}
+
+function Send-WindowClientClick {
+    param(
+        [IntPtr]$WindowHandle,
+        [int]$ClientX,
+        [int]$ClientY,
+        [string]$Label = 'click'
+    )
+    Initialize-Win32WindowHelpers
+    if ($WindowHandle -eq [IntPtr]::Zero) { return $false }
+
+    Write-Host "       [$Label] $(Get-WindowGeometryLogLine -WindowHandle $WindowHandle)"
+    Write-Host "       [$Label] target client=($ClientX,$ClientY)"
+
+    [void][Win32WindowHelper]::SetForegroundWindow($WindowHandle)
+    Start-Sleep -Milliseconds 150
+
+    $pt = New-Object WinPoint
+    $pt.X = $ClientX
+    $pt.Y = $ClientY
+    [void][Win32WindowHelper]::ClientToScreen($WindowHandle, [ref]$pt)
+    Write-Host "       [$Label] screen=($($pt.X),$($pt.Y))"
+
+    # 1) SetCursorPos + mouse_event (most reliable on windows-latest GUI runners)
+    [void][Win32WindowHelper]::SetCursorPos($pt.X, $pt.Y)
+    Start-Sleep -Milliseconds 40
+    [Win32WindowHelper]::mouse_event(
+        [Win32WindowHelper]::MOUSEEVENTF_LEFTDOWN,
+        0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 30
+    [Win32WindowHelper]::mouse_event(
+        [Win32WindowHelper]::MOUSEEVENTF_LEFTUP,
+        0, 0, 0, [UIntPtr]::Zero)
+
+    # 2) WM_LBUTTON* directly on the hwnd (GPUI often receives these)
+    $lp = [Win32WindowHelper]::MakeLParam($ClientX, $ClientY)
+    $mkL = [IntPtr]::new(1)
+    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_LBUTTONDOWN, $mkL, $lp)
+    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_LBUTTONUP, [IntPtr]::Zero, $lp)
+
+    # 3) SendInput normalized to GetSystemMetrics (fallback)
+    $smX = [Win32WindowHelper]::GetSystemMetrics([Win32WindowHelper]::SM_CXSCREEN)
+    $smY = [Win32WindowHelper]::GetSystemMetrics([Win32WindowHelper]::SM_CYSCREEN)
+    $absX = [int](($pt.X * 65535) / [Math]::Max(1, ($smX - 1)))
+    $absY = [int](($pt.Y * 65535) / [Math]::Max(1, ($smY - 1)))
+    $down = New-Object Win32WindowHelper+INPUT
+    $down.type = [Win32WindowHelper]::INPUT_MOUSE
+    $down.U.mi.dx = $absX
+    $down.U.mi.dy = $absY
+    $down.U.mi.dwFlags = [Win32WindowHelper]::MOUSEEVENTF_ABSOLUTE -bor [Win32WindowHelper]::MOUSEEVENTF_MOVE -bor [Win32WindowHelper]::MOUSEEVENTF_LEFTDOWN
+    $up = New-Object Win32WindowHelper+INPUT
+    $up.type = [Win32WindowHelper]::INPUT_MOUSE
+    $up.U.mi.dx = $absX
+    $up.U.mi.dy = $absY
+    $up.U.mi.dwFlags = [Win32WindowHelper]::MOUSEEVENTF_ABSOLUTE -bor [Win32WindowHelper]::MOUSEEVENTF_MOVE -bor [Win32WindowHelper]::MOUSEEVENTF_LEFTUP
+    $sent = [Win32WindowHelper]::SendInput(2, @($down, $up), [System.Runtime.InteropServices.Marshal]::SizeOf([type][Win32WindowHelper+INPUT]))
+    Write-Host "       [$Label] SendInput events=$sent normalized=($absX,$absY)"
+    return $true
+}
+
+function Send-WindowKeyChord {
+    param(
+        [IntPtr]$WindowHandle,
+        [string]$Chord
+    )
+    Initialize-Win32WindowHelpers
+    if ($WindowHandle -ne [IntPtr]::Zero) {
+        [void][Win32WindowHelper]::SetForegroundWindow($WindowHandle)
+        Start-Sleep -Milliseconds 100
+    }
+
+    $vkMap = @{
+        'Ctrl'     = 0x11
+        'Control'  = 0x11
+        'Shift'    = 0x10
+        'Alt'      = 0x12
+        'Escape'   = 0x1B
+        'Esc'      = 0x1B
+        'Enter'    = 0x0D
+        'P'        = 0x50
+    }
+
+    function New-KeyInput([ushort]$vk, [bool]$up) {
+        $i = New-Object Win32WindowHelper+INPUT
+        $i.type = [Win32WindowHelper]::INPUT_KEYBOARD
+        $i.U.ki.wVk = $vk
+        if ($up) { $i.U.ki.dwFlags = [Win32WindowHelper]::KEYEVENTF_KEYUP }
+        return $i
+    }
+
+    $parts = $Chord -split '\+' | ForEach-Object { $_.Trim() }
+    $inputs = [System.Collections.Generic.List[Win32WindowHelper+INPUT]]::new()
+
+    if ($Chord -eq 'Escape' -or $Chord -eq 'Esc') {
+        $inputs.Add((New-KeyInput 0x1B $false))
+        $inputs.Add((New-KeyInput 0x1B $true))
+    }
+    else {
+        $modifiers = @()
+        $key = $null
+        foreach ($p in $parts) {
+            if ($vkMap.ContainsKey($p)) {
+                if ($p -in @('Ctrl', 'Control', 'Shift', 'Alt')) { $modifiers += $vkMap[$p] }
+                else { $key = $vkMap[$p] }
+            }
+            elseif ($p.Length -eq 1) {
+                $key = [ushort][char]::ToUpperInvariant($p[0])
+            }
+        }
+        foreach ($m in $modifiers) { $inputs.Add((New-KeyInput $m $false)) }
+        if ($null -ne $key) { $inputs.Add((New-KeyInput $key $false)) }
+        if ($null -ne $key) { $inputs.Add((New-KeyInput $key $true)) }
+        [array]::Reverse($modifiers)
+        foreach ($m in $modifiers) { $inputs.Add((New-KeyInput $m $true)) }
+    }
+
+    if ($inputs.Count -gt 0) {
+        $n = [Win32WindowHelper]::SendInput([uint32]$inputs.Count, $inputs.ToArray(), [System.Runtime.InteropServices.Marshal]::SizeOf([type][Win32WindowHelper+INPUT]))
+        Write-Host "       [keychord $Chord] SendInput events=$n"
+    }
+}
+
+function New-ScanKeyInput {
+    param([byte]$Vk, [bool]$KeyUp)
+    $scan = [ushort][Win32WindowHelper]::MapVirtualKey([uint32]$Vk, [Win32WindowHelper]::MAPVK_VK_TO_VSC)
+    $i = New-Object Win32WindowHelper+INPUT
+    $i.type = [Win32WindowHelper]::INPUT_KEYBOARD
+    $i.U.ki.wVk = 0
+    $i.U.ki.wScan = $scan
+    $flags = [Win32WindowHelper]::KEYEVENTF_SCANCODE
+    if ($KeyUp) { $flags = $flags -bor [Win32WindowHelper]::KEYEVENTF_KEYUP }
+    $i.U.ki.dwFlags = $flags
+    return $i
+}
+
+function Send-WindowPaletteHotkey {
+    param(
+        [IntPtr]$WindowHandle,
+        [string]$WelcomeSha256ForProbe = ''
+    )
+    Initialize-Win32WindowHelpers
+    if ($WindowHandle -eq [IntPtr]::Zero) { return ,@{ Delivered = $false; Method = $null } }
+
+    [Win32WindowHelper]::PrepareWindowForSyntheticInput($WindowHandle)
+    Start-Sleep -Milliseconds 120
+
+    $client = [Win32WindowHelper]::GetClientSize($WindowHandle)
+    $fx = [int]($client.Width * 0.50)
+    $fy = [int]($client.Height * 0.42)
+    Write-Host "       [palette-hotkey] focus click client=($fx,$fy) $(Get-WindowGeometryLogLine -WindowHandle $WindowHandle)"
+    $null = Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $fx -ClientY $fy -Label 'palette-focus'
+    Start-Sleep -Milliseconds 200
+    [Win32WindowHelper]::PrepareWindowForSyntheticInput($WindowHandle)
+    Start-Sleep -Milliseconds 100
+
+    $probePath = Join-Path ([System.IO.Path]::GetTempPath()) ("wheelterm-hotkey-probe-" + [guid]::NewGuid().ToString('n') + '.png')
+    $tryMethods = [System.Collections.Generic.List[scriptblock]]::new()
+    $tryMethods.Add({
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.SendKeys]::SendWait('^+p')
+        Write-Host '       [palette-hotkey] SendKeys::SendWait(^+p)'
+    })
+    $tryMethods.Add({
+        [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LCONTROL, 0, 0, [UIntPtr]::Zero)
+        [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LSHIFT, 0, 0, [UIntPtr]::Zero)
+        [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_P, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 40
+        [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_P, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+        [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LSHIFT, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+        [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LCONTROL, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+        Write-Host '       [palette-hotkey] keybd_event LCtrl+LShift+P'
+    })
+    $tryMethods.Add({
+        $scInputs = @(
+            (New-ScanKeyInput ([Win32WindowHelper]::VK_LCONTROL) $false),
+            (New-ScanKeyInput ([Win32WindowHelper]::VK_LSHIFT) $false),
+            (New-ScanKeyInput ([Win32WindowHelper]::VK_P) $false),
+            (New-ScanKeyInput ([Win32WindowHelper]::VK_P) $true),
+            (New-ScanKeyInput ([Win32WindowHelper]::VK_LSHIFT) $true),
+            (New-ScanKeyInput ([Win32WindowHelper]::VK_LCONTROL) $true)
+        )
+        $n = [Win32WindowHelper]::SendInput([uint32]$scInputs.Count, $scInputs, [System.Runtime.InteropServices.Marshal]::SizeOf([type][Win32WindowHelper+INPUT]))
+        Write-Host "       [palette-hotkey] SendInput scan-code events=$n"
+    })
+    $tryMethods.Add({ Send-WindowKeyChord -WindowHandle $WindowHandle -Chord 'Ctrl+Shift+P' })
+
+    $methodNames = @('SendKeys', 'keybd_event', 'SendInput-scan', 'SendInput-vk')
+    $result = @{ Delivered = $false; Method = $null }
+    $idx = 0
+    foreach ($m in $tryMethods) {
+        [Win32WindowHelper]::PrepareWindowForSyntheticInput($WindowHandle)
+        $null = & $m
+        Start-Sleep -Milliseconds 600
+        if ($WelcomeSha256ForProbe) {
+            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $probePath
+            $probe = Get-FileSha256Hex -Path $probePath
+            Write-Host "       [palette-hotkey] probe after $($methodNames[$idx]) sha=$probe"
+            if ($probe -and ($probe -ne $WelcomeSha256ForProbe)) {
+                $result = @{ Delivered = $true; Method = "Ctrl+Shift+P via $($methodNames[$idx])" }
+                break
+            }
+        }
+        $idx++
+        Send-WindowEscapeKey -WindowHandle $WindowHandle | Out-Null
+        Start-Sleep -Milliseconds 350
+    }
+
+    Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue
+    return ,$result
+}
+
+function Invoke-StatusBarCmdPaletteClick {
+    param([IntPtr]$WindowHandle)
+    Initialize-Win32WindowHelpers
+    $client = [Win32WindowHelper]::GetClientSize($WindowHandle)
+    if ($client.Width -le 0 -or $client.Height -le 0) { return $false }
+    # status-bar #cmd-palette chip (right side of bottom bar, ~28px tall).
+    $x = [int]([Math]::Round($client.Width * 0.885))
+    $y = [int]([Math]::Round($client.Height * 0.985))
+    Write-Host "       [palette-statusbar] click client=($x,$y)"
+    Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $x -ClientY $y -Label 'cmd-palette-chip'
+    return $true
+}
+
+function Send-WindowEscapeKey {
+    param([IntPtr]$WindowHandle)
+    Initialize-Win32WindowHelpers
+    [void][Win32WindowHelper]::SetForegroundWindow($WindowHandle)
+    Start-Sleep -Milliseconds 80
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_ESCAPE, 0, 0, [UIntPtr]::Zero)
+    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_ESCAPE, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+    Send-WindowKeyChord -WindowHandle $WindowHandle -Chord 'Escape'
+}
+
+function Get-GuiStartParams {
+    param([string]$SandboxExe, [string]$SandboxRoot)
+    $startGui = @{
+        FilePath         = $SandboxExe
+        WorkingDirectory = $SandboxRoot
+        PassThru         = $true
+        WindowStyle      = 'Normal'
+    }
+    if ($env:GPUI_DISABLE_DIRECT_COMPOSITION) {
+        $startGui['Environment'] = @{ GPUI_DISABLE_DIRECT_COMPOSITION = $env:GPUI_DISABLE_DIRECT_COMPOSITION }
+    }
+    return $startGui
+}
+
+function Wait-WheelTermGuiWindow {
+    param(
+        [System.Diagnostics.Process]$Process,
+        [string]$SandboxRoot,
+        [int]$TimeoutSeconds = 25,
+        [switch]$RequireStartupLog
+    )
+    $crashDir = Join-Path $SandboxRoot 'logs\crashes'
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $windowHandle = [IntPtr]::Zero
+    $windowTitle = ''
+    $detail = ''
+
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+
+        $crashFiles = @(Get-ChildItem -LiteralPath $crashDir -File -ErrorAction SilentlyContinue)
+        if ($crashFiles.Count -gt 0) {
+            foreach ($cf in $crashFiles) {
+                Write-Host "--- crash log: $($cf.FullName) ---"
+                Get-Content -LiteralPath $cf.FullName -ErrorAction SilentlyContinue | Write-Host
+            }
+            return @{ Ok = $false; Detail = "crash log(s) ($($crashFiles.Count))"; Handle = [IntPtr]::Zero; Title = '' }
+        }
+
+        $Process.Refresh()
+        if ($Process.HasExited) {
+            return @{ Ok = $false; Detail = "process exited (code $($Process.ExitCode))"; Handle = [IntPtr]::Zero; Title = '' }
+        }
+
+        $successLog = $null
+        if ($RequireStartupLog) {
+            $logAppDir = Join-Path $SandboxRoot 'logs\app'
+            $logFiles = @(Get-ChildItem -LiteralPath $logAppDir -Filter 'wheelterm*' -File -ErrorAction SilentlyContinue)
+            foreach ($lf in $logFiles) {
+                $content = Get-Content -LiteralPath $lf.FullName -Raw -ErrorAction SilentlyContinue
+                if ($content -and $content.Contains('main window opened successfully')) {
+                    $successLog = $lf
+                    break
+                }
+            }
+        }
+
+        if ($Process.MainWindowHandle -ne 0 -and $Process.MainWindowTitle -like '*WheelTerm*') {
+            $windowHandle = $Process.MainWindowHandle
+            $windowTitle = $Process.MainWindowTitle
+        }
+        else {
+            $enum = Find-ProcessMainWindow -ProcessId $Process.Id
+            if ($enum) {
+                $windowHandle = $enum.Handle
+                $windowTitle = $enum.Title
+            }
+        }
+
+        $windowOk = ($windowHandle -ne [IntPtr]::Zero) -and ($windowTitle -like '*WheelTerm*')
+        if ($windowOk) {
+            if (-not $RequireStartupLog -or $successLog) {
+                $logNote = if ($successLog) { "; log=$($successLog.Name)" } else { '' }
+                return @{ Ok = $true; Detail = "window='$windowTitle'$logNote"; Handle = $windowHandle; Title = $windowTitle }
+            }
+        }
+    }
+
+    return @{ Ok = $false; Detail = 'timeout waiting for WheelTerm window'; Handle = [IntPtr]::Zero; Title = '' }
+}
+
+function Stop-WheelTermProcess {
+    param([System.Diagnostics.Process]$Process)
+    if ($null -eq $Process -or $Process.HasExited) { return }
+    $null = $Process.CloseMainWindow()
+    $Process.WaitForExit(5000)
+    if (-not $Process.HasExited) {
+        Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Copy-SandboxLogsToArtifacts {
+    param([string]$SandboxRoot, [string]$ArtifactsDir)
+    $destLogs = Join-Path $ArtifactsDir 'logs'
+    $srcLogs = Join-Path $SandboxRoot 'logs'
+    if (Test-Path -LiteralPath $srcLogs) {
+        if (Test-Path -LiteralPath $destLogs) { Remove-Item -LiteralPath $destLogs -Recurse -Force }
+        Copy-Item -LiteralPath $srcLogs -Destination $destLogs -Recurse -Force
+    }
+}
+
 # --- setup ---
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
@@ -225,17 +771,22 @@ else {
     $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 }
 
-$repoRoot = (Get-Location).Path
-$sandbox = Join-Path ([System.IO.Path]::GetTempPath()) ("wheelterm-e2e-" + [guid]::NewGuid().ToString('n'))
-New-Item -ItemType Directory -Path $sandbox -Force | Out-Null
-Copy-Item -LiteralPath $ExePath -Destination (Join-Path $sandbox 'wheelterm.exe')
-$sandboxExe = Join-Path $sandbox 'wheelterm.exe'
+$artifactsFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ArtifactsDir)
+if (-not (Test-Path -LiteralPath $artifactsFull)) {
+    New-Item -ItemType Directory -Path $artifactsFull -Force | Out-Null
+}
+
+Write-Host 'WheelTerm Windows E2E smoke'
+Write-Host "  Source exe : $ExePath"
+Write-Host "  Artifacts  : $artifactsFull"
+Write-Host ''
+
+$sandboxCli = New-WheelTermSandbox -SourceExe $ExePath
+$sandboxExe = $sandboxCli.Exe
+$sandbox = $sandboxCli.Root
 $expectedLogApp = Join-Path $sandbox 'logs\app'
 
-Write-Host "WheelTerm Windows E2E smoke"
-Write-Host "  Source exe : $ExePath"
-Write-Host "  Sandbox    : $sandbox"
-Write-Host "  Artifacts  : $ArtifactsDir"
+Write-Host "  CLI sandbox: $sandbox"
 Write-Host ''
 
 # E2E-01
@@ -274,13 +825,19 @@ catch {
     Write-ScenarioResult -Id 'E2E-03' -Name 'Environment Self-Check (--doctor) & Redaction' -Pass:$false -Detail $_.Exception.Message
 }
 
-# E2E-04
 try {
-    $forbidden = New-SensitiveDecoys -SandboxRoot $sandbox
-    $r = Invoke-WheelTerm -Exe $sandboxExe -WorkingDirectory $sandbox -ArgumentList @('--export-diagnostics')
+    Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue
+}
+catch { }
+
+# E2E-04 — isolated sandbox with sensitive decoys
+$sandboxDiag = New-WheelTermSandbox -SourceExe $ExePath
+try {
+    $forbidden = New-SensitiveDecoys -SandboxRoot $sandboxDiag.Root
+    $r = Invoke-WheelTerm -Exe $sandboxDiag.Exe -WorkingDirectory $sandboxDiag.Root -ArgumentList @('--export-diagnostics')
     $zipPath = $r.Stdout.Trim()
     if (-not (Test-Path -LiteralPath $zipPath)) {
-        $candidates = Get-ChildItem -LiteralPath $sandbox -Filter 'wheelterm-diagnostics-*.zip' -ErrorAction SilentlyContinue
+        $candidates = Get-ChildItem -LiteralPath $sandboxDiag.Root -Filter 'wheelterm-diagnostics-*.zip' -ErrorAction SilentlyContinue
         if ($candidates) { $zipPath = $candidates[0].FullName }
     }
     if ($r.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $zipPath)) {
@@ -294,130 +851,103 @@ try {
 catch {
     Write-ScenarioResult -Id 'E2E-04' -Name 'Sanitized Diagnostics Bundle (--export-diagnostics)' -Pass:$false -Detail $_.Exception.Message
 }
+finally {
+    try { Remove-Item -LiteralPath $sandboxDiag.Root -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+}
 
-# E2E-05
+# E2E-05a — fresh sandbox (no secrets.vault.json)
+$sandboxFresh = New-WheelTermSandbox -SourceExe $ExePath
+$interactiveProc = $null
+$interactiveHwnd = [IntPtr]::Zero
+$firstRunShot = Join-Path $artifactsFull 'wheelterm-windows-first-run.png'
 try {
-    $crashDir = Join-Path $sandbox 'logs\crashes'
+    $crashDir = Join-Path $sandboxFresh.Root 'logs\crashes'
     if (Test-Path -LiteralPath $crashDir) {
         Get-ChildItem -LiteralPath $crashDir -File -ErrorAction SilentlyContinue | Remove-Item -Force
     }
 
-    $startGui = @{
-        FilePath           = $sandboxExe
-        WorkingDirectory   = $sandbox
-        PassThru           = $true
-        WindowStyle        = 'Normal'
-    }
-    if ($env:GPUI_DISABLE_DIRECT_COMPOSITION) {
-        $startGui['Environment'] = @{ GPUI_DISABLE_DIRECT_COMPOSITION = $env:GPUI_DISABLE_DIRECT_COMPOSITION }
-    }
+    $startFresh = Get-GuiStartParams -SandboxExe $sandboxFresh.Exe -SandboxRoot $sandboxFresh.Root
+    $interactiveProc = Start-Process @startFresh
+    $wait = Wait-WheelTermGuiWindow -Process $interactiveProc -SandboxRoot $sandboxFresh.Root -RequireStartupLog
+    $interactiveHwnd = $wait.Handle
 
-    $proc = Start-Process @startGui
-    $deadline = (Get-Date).AddSeconds(25)
-    $e2e05Ok = $false
-    $e2e05Detail = ''
-    $windowHandle = [IntPtr]::Zero
-    $windowTitle = ''
+    Start-Sleep -Seconds 5
+    $interactiveProc.Refresh()
+    $alive5 = -not $interactiveProc.HasExited
+    $crashCount = @(Get-ChildItem -LiteralPath $crashDir -File -ErrorAction SilentlyContinue).Count
+    $vaultAbsent = -not (Test-Path -LiteralPath (Join-Path $sandboxFresh.Root 'secrets.vault.json'))
 
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 500
+    $e2e05aOk = $wait.Ok -and $alive5 -and ($crashCount -eq 0) -and $vaultAbsent -and ($wait.Title -like '*WheelTerm*')
+    $e2e05aDetail = if (-not $wait.Ok) { $wait.Detail } elseif (-not $alive5) { 'process did not stay alive 5s' } elseif ($crashCount -gt 0) { "crashes=$crashCount" } elseif (-not $vaultAbsent) { 'secrets.vault.json present on fresh sandbox' } else { $wait.Detail }
 
-        $crashFiles = @(Get-ChildItem -LiteralPath $crashDir -File -ErrorAction SilentlyContinue)
-        if ($crashFiles.Count -gt 0) {
-            foreach ($cf in $crashFiles) {
-                Write-Host "--- crash log: $($cf.FullName) ---"
-                Get-Content -LiteralPath $cf.FullName -ErrorAction SilentlyContinue | Write-Host
-            }
-            $e2e05Detail = "crash log(s) created under logs/crashes ($($crashFiles.Count) file(s))"
-            break
-        }
-
-        if ($proc.HasExited) {
-            $appLogs = Get-ChildItem -LiteralPath (Join-Path $sandbox 'logs\app') -ErrorAction SilentlyContinue
-            Write-Host '--- process exited early; logs/app ---'
-            foreach ($lf in $appLogs) { Write-Host "=== $($lf.Name) ==="; Get-Content -LiteralPath $lf.FullName -ErrorAction SilentlyContinue | Write-Host }
-            Write-Host '--- logs/crashes ---'
-            foreach ($cf in (Get-ChildItem -LiteralPath $crashDir -File -ErrorAction SilentlyContinue)) {
-                Write-Host "=== $($cf.Name) ==="; Get-Content -LiteralPath $cf.FullName -ErrorAction SilentlyContinue | Write-Host
-            }
-            $e2e05Detail = "GUI process exited early with code $($proc.ExitCode)"
-            break
-        }
-
-        $logAppDir = Join-Path $sandbox 'logs\app'
-        $logFiles = @(Get-ChildItem -LiteralPath $logAppDir -Filter 'wheelterm*' -File -ErrorAction SilentlyContinue)
-        $successLog = $null
-        foreach ($lf in $logFiles) {
-            $content = Get-Content -LiteralPath $lf.FullName -Raw -ErrorAction SilentlyContinue
-            if ($content -and $content.Contains('main window opened successfully')) {
-                $successLog = $lf
-                break
-            }
-        }
-
-        $proc.Refresh()
-        if ($proc.MainWindowHandle -ne 0 -and $proc.MainWindowTitle -like '*WheelTerm*') {
-            $windowHandle = $proc.MainWindowHandle
-            $windowTitle = $proc.MainWindowTitle
-        }
-        else {
-            $enum = Find-ProcessMainWindow -ProcessId $proc.Id
-            if ($enum) {
-                $windowHandle = $enum.Handle
-                $windowTitle = $enum.Title
-            }
-        }
-
-        if ($successLog -and $windowHandle -ne [IntPtr]::Zero) {
-            $e2e05Ok = $true
-            $e2e05Detail = "window='$windowTitle'; log=$($successLog.Name)"
-            break
-        }
-    }
-
-    if (-not $e2e05Ok -and -not $e2e05Detail) {
-        $e2e05Detail = 'timeout waiting for main window + startup log line (see artifacts logs)'
-    }
-
-    $shotPath = Join-Path $ArtifactsDir 'wheelterm-windows-startup.png'
     try {
-        Initialize-Win32WindowHelpers
-        Save-WindowScreenshot -WindowHandle $windowHandle -OutputPath $shotPath
+        Save-WindowScreenshot -WindowHandle $interactiveHwnd -OutputPath $firstRunShot
     }
     catch {
-        Write-Host "Screenshot warning: $($_.Exception.Message)"
+        Write-Host "Screenshot warning (first-run): $($_.Exception.Message)"
     }
 
-    if (-not $proc.HasExited) {
-        $null = $proc.CloseMainWindow()
-        $proc.WaitForExit(5000)
-        if (-not $proc.HasExited) {
-            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    $destLogs = Join-Path $ArtifactsDir 'logs'
-    if (Test-Path -LiteralPath (Join-Path $sandbox 'logs')) {
-        if (Test-Path -LiteralPath $destLogs) { Remove-Item -LiteralPath $destLogs -Recurse -Force }
-        Copy-Item -LiteralPath (Join-Path $sandbox 'logs') -Destination $destLogs -Recurse -Force
-    }
-
-    Write-ScenarioResult -Id 'E2E-05' -Name 'Real GUI Launch, Window, Portable Logs & Screenshot' -Pass:$e2e05Ok -Detail $e2e05Detail
+    Write-ScenarioResult -Id 'E2E-05a' -Name 'GUI fresh first-run (vault setup overlay)' -Pass:$e2e05aOk -Detail $e2e05aDetail
 }
 catch {
-    Write-ScenarioResult -Id 'E2E-05' -Name 'Real GUI Launch, Window, Portable Logs & Screenshot' -Pass:$false -Detail $_.Exception.Message
+    Write-ScenarioResult -Id 'E2E-05a' -Name 'GUI fresh first-run (vault setup overlay)' -Pass:$false -Detail $_.Exception.Message
+}
+
+# E2E-05b — existing vault sandbox
+$sandboxLocked = New-WheelTermSandbox -SourceExe $ExePath
+try {
+    Set-Content -LiteralPath (Join-Path $sandboxLocked.Root 'secrets.vault.json') -Value '{"version":1,"salt":"ZGVjb3k=","ciphertext":"ZGVjb3k="}' -Encoding utf8NoBOM
+    $crashDirLocked = Join-Path $sandboxLocked.Root 'logs\crashes'
+    $startLocked = Get-GuiStartParams -SandboxExe $sandboxLocked.Exe -SandboxRoot $sandboxLocked.Root
+    $lockedProc = Start-Process @startLocked
+    $waitLocked = Wait-WheelTermGuiWindow -Process $lockedProc -SandboxRoot $sandboxLocked.Root -RequireStartupLog
+    Start-Sleep -Seconds 5
+    $lockedProc.Refresh()
+    $crashLocked = @(Get-ChildItem -LiteralPath $crashDirLocked -File -ErrorAction SilentlyContinue).Count
+    $e2e05bOk = $waitLocked.Ok -and (-not $lockedProc.HasExited) -and ($crashLocked -eq 0)
+    $e2e05bDetail = if (-not $waitLocked.Ok) { $waitLocked.Detail } elseif ($lockedProc.HasExited) { 'process exited within 5s' } elseif ($crashLocked -gt 0) { "crashes=$crashLocked" } else { $waitLocked.Detail }
+
+    $lockedShot = Join-Path $artifactsFull 'wheelterm-windows-locked.png'
+    try {
+        Save-WindowScreenshot -WindowHandle $waitLocked.Handle -OutputPath $lockedShot
+    }
+    catch {
+        Write-Host "Screenshot warning (locked): $($_.Exception.Message)"
+    }
+
+    Stop-WheelTermProcess -Process $lockedProc
+    Write-ScenarioResult -Id 'E2E-05b' -Name 'GUI existing vault (WheelTerm Locked overlay)' -Pass:$e2e05bOk -Detail $e2e05bDetail
+}
+catch {
+    Write-ScenarioResult -Id 'E2E-05b' -Name 'GUI existing vault (WheelTerm Locked overlay)' -Pass:$false -Detail $_.Exception.Message
+}
+finally {
+    try { Remove-Item -LiteralPath $sandboxLocked.Root -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+}
+
+# E2E-06 .. E2E-08 — interactive journeys on fresh-sandbox process
+. (Join-Path $PSScriptRoot 'interactive.ps1')
+try {
+    Invoke-WheelTermInteractiveJourneys -Process $interactiveProc -WindowHandle $interactiveHwnd -SandboxRoot $sandboxFresh.Root -ArtifactsDir $artifactsFull -FirstRunScreenshotPath $firstRunShot
+}
+catch {
+    Write-ScenarioResult -Id 'E2E-06' -Name 'First-run Keyring-only → Welcome workspace' -Pass:$false -Detail $_.Exception.Message
+    Write-ScenarioResult -Id 'E2E-07' -Name 'Command palette (Ctrl+Shift+P) & Escape' -Pass:$false -Detail 'skipped due to interactive journey error'
+    Write-ScenarioResult -Id 'E2E-08' -Name 'Clean shutdown & log/crash verification' -Pass:$false -Detail $_.Exception.Message
+}
+
+Copy-SandboxLogsToArtifacts -SandboxRoot $sandboxFresh.Root -ArtifactsDir $artifactsFull
+
+try {
+    Remove-Item -LiteralPath $sandboxFresh.Root -Recurse -Force -ErrorAction SilentlyContinue
+}
+catch {
+    Write-Host "Note: could not remove fresh sandbox $($sandboxFresh.Root)"
 }
 
 Write-Host ''
 Write-Host '=== Summary ==='
 $script:Results | Format-Table -AutoSize | Out-String | Write-Host
-
-try {
-    Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue
-}
-catch {
-    Write-Host "Note: could not remove sandbox $sandbox"
-}
 
 if ($script:FailCount -gt 0) {
     Write-Host "FAILED ($script:FailCount scenario(s))" -ForegroundColor Red
