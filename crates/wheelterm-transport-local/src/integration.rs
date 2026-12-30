@@ -1,4 +1,4 @@
-//! Linux CI integration tests (no manual PTY).
+//! Local shell PTY smoke (runs on Linux and Windows CI).
 
 use wheelterm_core::{LocalShellTransportConfig, Profile, TransportConfig};
 
@@ -8,14 +8,12 @@ use wheelterm_core::{ConnectionProvider, TerminalSession};
 #[tokio::test]
 async fn local_shell_echo_and_resize() {
     let provider = LocalShellProvider::new();
-    let profile = Profile::new(
-        "local-sh",
-        TransportConfig::LocalShell(LocalShellTransportConfig {
-            shell: Some("/bin/sh".into()),
-            args: Vec::new(),
-            ..Default::default()
-        }),
-    );
+    let mut config = LocalShellTransportConfig::default();
+    #[cfg(not(windows))]
+    {
+        config.shell = Some("/bin/sh".into());
+    }
+    let profile = Profile::new("local-sh", TransportConfig::LocalShell(config));
     let handle = provider.connect(&profile).await.expect("connect");
     let session = provider
         .open_terminal(&handle)

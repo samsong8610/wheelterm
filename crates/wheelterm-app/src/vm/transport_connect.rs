@@ -51,10 +51,7 @@ mod tests {
         let registry = registry_with_transports();
         let profile = Profile::new(
             "local",
-            TransportConfig::LocalShell(LocalShellTransportConfig {
-                shell: Some("/bin/sh".into()),
-                ..Default::default()
-            }),
+            TransportConfig::LocalShell(LocalShellTransportConfig::default()),
         );
         let session = connect_and_open_terminal(&registry, &profile)
             .await

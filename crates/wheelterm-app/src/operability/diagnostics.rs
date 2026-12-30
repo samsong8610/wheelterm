@@ -148,11 +148,12 @@ mod tests {
     use tempfile::tempdir;
 
     fn touch_old(path: &Path) {
+        use std::fs::OpenOptions;
         fs::write(path, b"old").unwrap();
         let old = SystemTime::now()
             .checked_sub(Duration::from_secs(8 * 86_400))
             .unwrap();
-        if let Ok(f) = File::open(path) {
+        if let Ok(f) = OpenOptions::new().write(true).open(path) {
             let _ = f.set_modified(old);
         }
     }
@@ -178,8 +179,8 @@ mod tests {
         let recent_crash = paths.logs_crashes_dir().join("crash-recent.log");
         fs::write(&recent_crash, b"crash").unwrap();
 
-        let old_log = paths.logs_app_dir().join("wheelterm.old");
-        touch_old(&old_log);
+        let expired_log = paths.logs_app_dir().join("wheelterm.retention-expired");
+        touch_old(&expired_log);
 
         assert!(!bundle_entry_allowed(&paths, &paths.profiles_db_path()));
         assert!(!bundle_entry_allowed(&paths, &paths.vault_path()));
@@ -202,7 +203,9 @@ mod tests {
         assert!(!joined.contains("logs/sessions/"));
         assert!(!joined.contains(".key"));
         assert!(!joined.contains(".pem"));
-        assert!(!joined.contains("wheelterm.old"));
+        assert!(!names
+            .iter()
+            .any(|n| n.contains("wheelterm.retention-expired")));
     }
 
     #[test]
