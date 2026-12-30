@@ -32,8 +32,9 @@ mod vault_gate;
 mod vault_password;
 
 pub use chrome_interaction::{
-    apply_split_ratio, flatten_for_sidebar, reset_split_at_path, sidebar_width_after_drag,
-    split_ratio_after_drag, FlatSessionRow, SessionSidebarFilter,
+    apply_split_ratio, flatten_for_sidebar, layout_split_handles, reset_split_at_path,
+    sidebar_width_after_drag, split_at_path, split_ratio_after_drag, FlatSessionRow,
+    SessionSidebarFilter, SplitHandleLayout,
 };
 pub use command_palette::{CommandPalette, PaletteAction};
 pub use command_sender::{CommandSenderService, PreparedSend, SendTarget};

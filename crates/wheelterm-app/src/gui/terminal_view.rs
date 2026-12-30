@@ -9,7 +9,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, px, rgb, App, Bounds, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, Keystroke, Pixels, Point, UTF16Selection, Window,
+    Focusable, Keystroke, MouseButton, Pixels, Point, UTF16Selection, Window,
 };
 use parking_lot::Mutex;
 use wheelterm_core::MultilinePasteGuard;
@@ -19,10 +19,17 @@ use wheelterm_terminal::{
 };
 
 use crate::gui::bridge::SessionBridge;
-use crate::vm::{PasteConfirmController, SearchMode, TerminalInteractionState};
+use crate::vm::{PasteConfirmController, SearchMode, TabId, TerminalInteractionState};
+
+#[derive(Debug, Clone, Copy)]
+pub enum TerminalContextRequest {
+    TabHeader { origin: (f32, f32) },
+    Canvas { origin: (f32, f32) },
+}
 
 pub struct TerminalPanel {
     name: String,
+    pub tab_id: TabId,
     pub slot: usize,
     focus: FocusHandle,
     bridge: Arc<SessionBridge>,
@@ -38,11 +45,13 @@ pub struct TerminalPanel {
     grid_snapshot_cache: Mutex<Option<TerminalSnapshot>>,
     search_input: Entity<InputState>,
     pub close_requested: bool,
+    pub pending_context: Option<TerminalContextRequest>,
 }
 
 impl TerminalPanel {
     pub fn new(
         name: impl Into<String>,
+        tab_id: TabId,
         slot: usize,
         bridge: Arc<SessionBridge>,
         window: &mut Window,
@@ -50,6 +59,7 @@ impl TerminalPanel {
     ) -> Self {
         Self {
             name: name.into(),
+            tab_id,
             slot,
             focus: cx.focus_handle(),
             bridge,
@@ -65,7 +75,12 @@ impl TerminalPanel {
             grid_snapshot_cache: Mutex::new(None),
             search_input: cx.new(|cx| InputState::new(window, cx)),
             close_requested: false,
+            pending_context: None,
         }
+    }
+
+    pub fn take_context_request(&mut self) -> Option<TerminalContextRequest> {
+        self.pending_context.take()
     }
 
     pub fn set_render_mode(&mut self, mode: TabRenderMode, scrollback_cap: usize) {
@@ -208,7 +223,7 @@ impl TerminalPanel {
         if let Some(hook) = self.write_hook.lock().as_ref() {
             hook(self.slot, data);
         } else {
-            self.session_write(data);
+            self.bridge.write(self.slot, data);
         }
     }
 
@@ -409,6 +424,26 @@ impl Render for TerminalPanel {
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 this.handle_keystroke(&event.keystroke, cx);
             }))
+            .child(
+                div()
+                    .id(format!("tab-strip-{}", self.slot))
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(11.))
+                    .text_color(rgb(0xaaaaaa))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event, _, cx| {
+                            cx.stop_propagation();
+                            this.pending_context = Some(TerminalContextRequest::TabHeader {
+                                origin: (f32::from(event.position.x), f32::from(event.position.y)),
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child(self.name.clone()),
+            )
             .when(search_open, |el| {
                 let case = self.interaction.lock().case_sensitive;
                 el.child(
@@ -433,6 +468,13 @@ impl Render for TerminalPanel {
                                 .id("search-case-toggle")
                                 .cursor_pointer()
                                 .text_color(if case { rgb(0xffffff) } else { rgb(0x888888) })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    {
+                                        let mut interaction = this.interaction.lock();
+                                        interaction.toggle_case_sensitive();
+                                    }
+                                    this.run_search(cx);
+                                }))
                                 .child("Aa"),
                         )
                         .child("Enter/Shift+Enter"),
@@ -440,8 +482,19 @@ impl Render for TerminalPanel {
             })
             .child(
                 div()
+                    .flex_1()
                     .flex()
                     .flex_col()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event, _, cx| {
+                            cx.stop_propagation();
+                            this.pending_context = Some(TerminalContextRequest::Canvas {
+                                origin: (f32::from(event.position.x), f32::from(event.position.y)),
+                            });
+                            cx.notify();
+                        }),
+                    )
                     .children(lines.into_iter().map(|line| div().child(line))),
             )
             .when(!pre.is_empty(), |el| {

@@ -182,6 +182,114 @@ pub fn reset_split_at_path(node: &mut DockNode, path: &[usize]) {
     apply_split_ratio(node, path, DEFAULT_SPLIT_RATIO);
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplitHandleLayout {
+    pub path: Vec<usize>,
+    pub axis: SplitAxis,
+    pub ratio: f32,
+    /// Center of the hit zone in workspace coordinates (origin = top-left of main column).
+    pub center_x: f32,
+    pub center_y: f32,
+}
+
+pub fn split_at_path(node: &DockNode, path: &[usize]) -> Option<(SplitAxis, f32)> {
+    split_at_path_rec(node, path, 0)
+}
+
+fn split_at_path_rec(node: &DockNode, path: &[usize], depth: usize) -> Option<(SplitAxis, f32)> {
+    match node {
+        DockNode::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            if depth == path.len() {
+                return Some((*axis, *ratio));
+            }
+            let branch = *path.get(depth)?;
+            match branch {
+                0 => split_at_path_rec(first, path, depth + 1),
+                1 => split_at_path_rec(second, path, depth + 1),
+                _ => None,
+            }
+        }
+        DockNode::Tabs { .. } => None,
+    }
+}
+
+pub fn layout_split_handles(
+    node: &DockNode,
+    width_px: f32,
+    height_px: f32,
+) -> Vec<SplitHandleLayout> {
+    let mut out = Vec::new();
+    layout_split_handles_rec(
+        node,
+        width_px,
+        height_px,
+        0.0,
+        0.0,
+        &mut Vec::new(),
+        &mut out,
+    );
+    out
+}
+
+fn layout_split_handles_rec(
+    node: &DockNode,
+    w: f32,
+    h: f32,
+    ox: f32,
+    oy: f32,
+    path: &mut Vec<usize>,
+    out: &mut Vec<SplitHandleLayout>,
+) {
+    match node {
+        DockNode::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            out.push(SplitHandleLayout {
+                path: path.clone(),
+                axis: *axis,
+                ratio: *ratio,
+                center_x: match axis {
+                    SplitAxis::Horizontal => ox + w * ratio,
+                    SplitAxis::Vertical => ox + w * 0.5,
+                },
+                center_y: match axis {
+                    SplitAxis::Horizontal => oy + h * 0.5,
+                    SplitAxis::Vertical => oy + h * ratio,
+                },
+            });
+            match axis {
+                SplitAxis::Horizontal => {
+                    let first_w = w * ratio;
+                    path.push(0);
+                    layout_split_handles_rec(first, first_w, h, ox, oy, path, out);
+                    path.pop();
+                    path.push(1);
+                    layout_split_handles_rec(second, w - first_w, h, ox + first_w, oy, path, out);
+                    path.pop();
+                }
+                SplitAxis::Vertical => {
+                    let first_h = h * ratio;
+                    path.push(0);
+                    layout_split_handles_rec(first, w, first_h, ox, oy, path, out);
+                    path.pop();
+                    path.push(1);
+                    layout_split_handles_rec(second, w, h - first_h, ox, oy + first_h, path, out);
+                    path.pop();
+                }
+            }
+        }
+        DockNode::Tabs { .. } => {}
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlatSessionRow {
     pub depth: usize,
@@ -258,6 +366,19 @@ mod tests {
         let ratio = split_ratio_after_drag(SplitAxis::Horizontal, 400.0, 0.5, 150.0);
         assert!((400.0 * ratio) >= PANE_MIN_WIDTH_PX - 0.01);
         assert!((400.0 * (1.0 - ratio)) >= PANE_MIN_WIDTH_PX - 0.01);
+    }
+
+    #[test]
+    fn split_handle_layout_single_split() {
+        let node = DockNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(DockNode::default()),
+            second: Box::new(DockNode::default()),
+        };
+        let handles = layout_split_handles(&node, 400.0, 300.0);
+        assert_eq!(handles.len(), 1);
+        assert!((handles[0].center_x - 200.0).abs() < 0.01);
     }
 
     #[test]
