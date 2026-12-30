@@ -95,8 +95,15 @@ function Invoke-WheelTermInteractiveJourneys {
             Focus-WheelTermWindow -WindowHandle $WindowHandle -ProcessId $Process.Id
             Start-Sleep -Milliseconds 300
             $hotkeyResult = Send-WindowPaletteHotkey -WindowHandle $WindowHandle -WelcomeSha256ForProbe $welcomeHashFor07
-            $hotkeyWorked = [bool]$hotkeyResult.Delivered
-            $openedVia = $hotkeyResult.Method
+            if ($hotkeyResult -is [hashtable]) {
+                $hotkeyWorked = [bool]$hotkeyResult['Delivered']
+                $openedVia = [string]$hotkeyResult['Method']
+            }
+            else {
+                $hotkeyWorked = $false
+                $openedVia = $null
+                Write-Host "       [E2E-07] unexpected hotkey result type: $($hotkeyResult.GetType().FullName)"
+            }
 
             if (-not $hotkeyWorked) {
                 Write-Host '       [E2E-07] all hotkey methods unchanged vs welcome; trying status-bar Cmd+Palette chip (diagnostic)'

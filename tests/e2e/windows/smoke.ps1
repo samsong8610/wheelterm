@@ -565,7 +565,7 @@ function Send-WindowPaletteHotkey {
         [string]$WelcomeSha256ForProbe = ''
     )
     Initialize-Win32WindowHelpers
-    if ($WindowHandle -eq [IntPtr]::Zero) { return @{ Delivered = $false; Method = $null } }
+    if ($WindowHandle -eq [IntPtr]::Zero) { return ,@{ Delivered = $false; Method = $null } }
 
     [Win32WindowHelper]::PrepareWindowForSyntheticInput($WindowHandle)
     Start-Sleep -Milliseconds 120
@@ -615,7 +615,7 @@ function Send-WindowPaletteHotkey {
     $idx = 0
     foreach ($m in $tryMethods) {
         [Win32WindowHelper]::PrepareWindowForSyntheticInput($WindowHandle)
-        & $m
+        $null = & $m
         Start-Sleep -Milliseconds 600
         if ($WelcomeSha256ForProbe) {
             Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $probePath
@@ -632,7 +632,7 @@ function Send-WindowPaletteHotkey {
     }
 
     Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue
-    return $result
+    return ,$result
 }
 
 function Invoke-StatusBarCmdPaletteClick {
