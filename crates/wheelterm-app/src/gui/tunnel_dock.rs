@@ -207,8 +207,9 @@ impl Render for TunnelDockPanel {
                                     .when(running, |el| {
                                         let rule_for_stop = rule_for_stop.clone();
                                         el.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.pending =
-                                                Some(TunnelPanelAction::Close(rule_for_stop));
+                                            this.pending = Some(TunnelPanelAction::Close(
+                                                rule_for_stop.clone(),
+                                            ));
                                             cx.notify();
                                         }))
                                     })
