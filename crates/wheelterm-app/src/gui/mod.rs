@@ -547,7 +547,7 @@ impl AppState {
         request: SidebarContextRequest,
         cx: &mut Context<Self>,
     ) {
-        let surface = match request {
+        match request {
             SidebarContextRequest::Profile(profile_id, origin) => {
                 self.present_context_menu(
                     ContextMenuSurface::SessionProfile { profile_id },
@@ -577,7 +577,7 @@ impl AppState {
             SidebarContextRequest::Blank(origin) => {
                 self.present_context_menu(ContextMenuSurface::SessionBlank, origin, None, cx);
             }
-        };
+        }
     }
 
     fn close_tab_id(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
@@ -616,11 +616,16 @@ impl AppState {
             let Some(slot) = self.tab_slots.get(&tab_id).copied() else {
                 continue;
             };
-            let Some(term) = self.terminals.get(&slot) else {
+            let Some(term) = self.terminals.get(&slot).cloned() else {
                 continue;
             };
-            let (context, close) =
-                term.update(cx, |t, _| (t.take_context_request(), t.close_requested));
+            let (context, close, has_selection) = term.update(cx, |t, _| {
+                (
+                    t.take_context_request(),
+                    t.close_requested,
+                    t.has_selection(),
+                )
+            });
             if let Some(ctx) = context {
                 match ctx {
                     TerminalContextRequest::TabHeader { origin } => {
@@ -632,7 +637,6 @@ impl AppState {
                         );
                     }
                     TerminalContextRequest::Canvas { origin } => {
-                        let has_selection = term.read(cx).has_selection();
                         let session_logging = self.session_logger.is_enabled();
                         self.present_context_menu(
                             ContextMenuSurface::TerminalCanvas {
@@ -836,7 +840,7 @@ impl AppState {
             }
             ContextMenuActionId::TunnelStart => {
                 if let (Some(profile_id), Some(ContextMenuSurface::TunnelRow { row_index, .. })) =
-                    (self.active_profile, surface.as_ref())
+                    (self.active_profile, surface)
                 {
                     let rule = self.tunnel_panel.update(cx, |p, _| {
                         p.model.rows.get(row_index).map(|r| r.rule.clone())
@@ -849,7 +853,7 @@ impl AppState {
             }
             ContextMenuActionId::TunnelStop => {
                 if let (Some(profile_id), Some(ContextMenuSurface::TunnelRow { row_index, .. })) =
-                    (self.active_profile, surface.as_ref())
+                    (self.active_profile, surface)
                 {
                     let rule = self.tunnel_panel.update(cx, |p, _| {
                         p.model.rows.get(row_index).map(|r| r.rule.clone())
@@ -875,7 +879,7 @@ impl AppState {
             }
             ContextMenuActionId::TunnelDelete => {
                 if let (Some(profile_id), Some(ContextMenuSurface::TunnelRow { row_index, .. })) =
-                    (self.active_profile, surface.as_ref())
+                    (self.active_profile, surface)
                 {
                     let rule = self.tunnel_panel.update(cx, |p, _| {
                         p.model.rows.get(row_index).map(|r| r.rule.clone())
@@ -2205,7 +2209,7 @@ impl Render for AppState {
             WORKSPACE_MAIN_W,
             WORKSPACE_MAIN_H,
         );
-        let split_drag_active = self.split_drag.is_some();
+        let split_drag_path = self.split_drag.as_ref().map(|d| d.path.clone());
         div()
             .size_full()
             .relative()
@@ -2243,11 +2247,12 @@ impl Render for AppState {
                             .children(split_handle_layouts.into_iter().map(|mut layout| {
                                 layout.center_x += main_origin_x;
                                 let path = layout.path.clone();
-                                let active =
-                                    self.split_drag.as_ref().is_some_and(|d| d.path == path);
+                                let active = split_drag_path
+                                    .as_ref()
+                                    .is_some_and(|active_path| active_path == &path);
                                 split_resize_handle(
                                     &layout,
-                                    active || split_drag_active,
+                                    active,
                                     cx,
                                     |this, mut payload, _, cx| {
                                         if let Some((axis, ratio)) = split_at_path(

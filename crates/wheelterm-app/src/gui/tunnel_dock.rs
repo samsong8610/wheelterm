@@ -161,7 +161,7 @@ impl Render for TunnelDockPanel {
                     .border_1()
                     .border_color(cx.theme().border)
                     .on_mouse_down(MouseButton::Right, {
-                        cx.listener(move |this, event, _, cx| {
+                        cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
                             this.pending_context = Some((
                                 idx,
                                 f32::from(event.position.x),

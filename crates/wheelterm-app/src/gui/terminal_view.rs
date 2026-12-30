@@ -434,7 +434,7 @@ impl Render for TerminalPanel {
                     .text_color(rgb(0xaaaaaa))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, event, _, cx| {
+                        cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             this.pending_context = Some(TerminalContextRequest::TabHeader {
                                 origin: (f32::from(event.position.x), f32::from(event.position.y)),
@@ -487,7 +487,7 @@ impl Render for TerminalPanel {
                     .flex_col()
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, event, _, cx| {
+                        cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             this.pending_context = Some(TerminalContextRequest::Canvas {
                                 origin: (f32::from(event.position.x), f32::from(event.position.y)),
