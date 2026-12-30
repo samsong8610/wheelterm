@@ -94,36 +94,24 @@ function Invoke-WheelTermInteractiveJourneys {
         else {
             Focus-WheelTermWindow -WindowHandle $WindowHandle -ProcessId $Process.Id
             Start-Sleep -Milliseconds 300
-            $probePalette = Join-Path ([System.IO.Path]::GetTempPath()) ("wheelterm-palette-probe-" + [guid]::NewGuid().ToString('n') + '.png')
-            $openedVia = $null
+            $hotkeyResult = Send-WindowPaletteHotkey -WindowHandle $WindowHandle -WelcomeSha256ForProbe $welcomeHashFor07
+            $hotkeyWorked = [bool]$hotkeyResult.Delivered
+            $openedVia = $hotkeyResult.Method
 
-            Send-WindowPaletteHotkey -WindowHandle $WindowHandle | Out-Null
-            Start-Sleep -Milliseconds 900
-            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $probePalette
-            $probeHash = Get-FileSha256Hex -Path $probePalette
-            if ($probeHash -and ($probeHash -ne $welcomeHashFor07)) {
-                $openedVia = 'Ctrl+Shift+P'
-            }
-            else {
-                Write-Host '       [E2E-07] hotkey did not change pixels; trying status-bar Cmd+Palette chip'
+            if (-not $hotkeyWorked) {
+                Write-Host '       [E2E-07] all hotkey methods unchanged vs welcome; trying status-bar Cmd+Palette chip (diagnostic)'
                 Invoke-StatusBarCmdPaletteClick -WindowHandle $WindowHandle | Out-Null
-                Start-Sleep -Milliseconds 900
-                Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $probePalette
-                $probeHash = Get-FileSha256Hex -Path $probePalette
-                if ($probeHash -and ($probeHash -ne $welcomeHashFor07)) {
-                    $openedVia = 'status-bar Cmd+Palette (hotkey injection failed on runner)'
-                }
+                Start-Sleep -Milliseconds 800
             }
 
+            Start-Sleep -Milliseconds 400
             Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $paletteShot
             $paletteHash = Get-FileSha256Hex -Path $paletteShot
-            Remove-Item -LiteralPath $probePalette -Force -ErrorAction SilentlyContinue
             Write-Host "       E2E-07 welcome SHA-256: $welcomeHashFor07"
             Write-Host "       E2E-07 palette SHA-256: $paletteHash"
             if ($openedVia) { Write-Host "       E2E-07 opened via: $openedVia" }
 
             $visualChanged = ($null -ne $paletteHash) -and ($paletteHash -ne $welcomeHashFor07)
-            $hotkeyWorked = ($openedVia -eq 'Ctrl+Shift+P')
             Send-WindowEscapeKey -WindowHandle $WindowHandle
             Start-Sleep -Milliseconds 500
             $Process.Refresh()
@@ -134,7 +122,7 @@ function Invoke-WheelTermInteractiveJourneys {
                 $e2e07Detail = "command palette did not open (palette SHA-256 equals welcome: $paletteHash)"
             }
             elseif (-not $hotkeyWorked) {
-                $e2e07Detail = "palette visible via status bar only — Ctrl+Shift+P did not change pixels on runner (sha=$paletteHash)"
+                $e2e07Detail = "Ctrl+Shift+P did not change pixels (palette sha=$paletteHash; welcome=$welcomeHashFor07)"
             }
             elseif (-not $healthy) {
                 $e2e07Detail = "after Escape: exited=$($Process.HasExited); crashes=$crashCount"

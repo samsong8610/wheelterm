@@ -183,6 +183,8 @@ public static class Win32WindowHelper {
     public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     public const uint MOUSEEVENTF_LEFTUP = 0x0004;
     public const uint KEYEVENTF_KEYUP = 0x0002;
+    public const uint KEYEVENTF_SCANCODE = 0x0008;
+    public const uint MAPVK_VK_TO_VSC = 0;
 
     [DllImport("user32.dll")]
     public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -220,6 +222,8 @@ public static class Win32WindowHelper {
     public static extern bool ScreenToClient(IntPtr hWnd, ref WinPoint lpPoint);
     [DllImport("user32.dll")]
     public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll")]
+    public static extern uint MapVirtualKey(uint uCode, uint uMapType);
     [DllImport("user32.dll")]
     public static extern bool SetCursorPos(int X, int Y);
     [DllImport("user32.dll")]
@@ -542,10 +546,26 @@ function Send-WindowKeyChord {
     }
 }
 
+function New-ScanKeyInput {
+    param([byte]$Vk, [bool]$KeyUp)
+    $scan = [ushort][Win32WindowHelper]::MapVirtualKey([uint32]$Vk, [Win32WindowHelper]::MAPVK_VK_TO_VSC)
+    $i = New-Object Win32WindowHelper+INPUT
+    $i.type = [Win32WindowHelper]::INPUT_KEYBOARD
+    $i.U.ki.wVk = 0
+    $i.U.ki.wScan = $scan
+    $flags = [Win32WindowHelper]::KEYEVENTF_SCANCODE
+    if ($KeyUp) { $flags = $flags -bor [Win32WindowHelper]::KEYEVENTF_KEYUP }
+    $i.U.ki.dwFlags = $flags
+    return $i
+}
+
 function Send-WindowPaletteHotkey {
-    param([IntPtr]$WindowHandle)
+    param(
+        [IntPtr]$WindowHandle,
+        [string]$WelcomeSha256ForProbe = ''
+    )
     Initialize-Win32WindowHelpers
-    if ($WindowHandle -eq [IntPtr]::Zero) { return $false }
+    if ($WindowHandle -eq [IntPtr]::Zero) { return @{ Delivered = $false; Method = $null } }
 
     [Win32WindowHelper]::PrepareWindowForSyntheticInput($WindowHandle)
     Start-Sleep -Milliseconds 120
@@ -559,33 +579,59 @@ function Send-WindowPaletteHotkey {
     [Win32WindowHelper]::PrepareWindowForSyntheticInput($WindowHandle)
     Start-Sleep -Milliseconds 100
 
-    Add-Type -AssemblyName System.Windows.Forms
-    [System.Windows.Forms.SendKeys]::SendWait('^+p')
-    Write-Host '       [palette-hotkey] SendKeys::SendWait(^+p)'
+    $probePath = Join-Path ([System.IO.Path]::GetTempPath()) ("wheelterm-hotkey-probe-" + [guid]::NewGuid().ToString('n') + '.png')
+    $tryMethods = [System.Collections.Generic.List[scriptblock]]::new()
+    $tryMethods.Add({
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.SendKeys]::SendWait('^+p')
+        Write-Host '       [palette-hotkey] SendKeys::SendWait(^+p)'
+    })
+    $tryMethods.Add({
+        [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LCONTROL, 0, 0, [UIntPtr]::Zero)
+        [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LSHIFT, 0, 0, [UIntPtr]::Zero)
+        [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_P, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 40
+        [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_P, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+        [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LSHIFT, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+        [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LCONTROL, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+        Write-Host '       [palette-hotkey] keybd_event LCtrl+LShift+P'
+    })
+    $tryMethods.Add({
+        $scInputs = @(
+            (New-ScanKeyInput ([Win32WindowHelper]::VK_LCONTROL) $false),
+            (New-ScanKeyInput ([Win32WindowHelper]::VK_LSHIFT) $false),
+            (New-ScanKeyInput ([Win32WindowHelper]::VK_P) $false),
+            (New-ScanKeyInput ([Win32WindowHelper]::VK_P) $true),
+            (New-ScanKeyInput ([Win32WindowHelper]::VK_LSHIFT) $true),
+            (New-ScanKeyInput ([Win32WindowHelper]::VK_LCONTROL) $true)
+        )
+        $n = [Win32WindowHelper]::SendInput([uint32]$scInputs.Count, $scInputs, [System.Runtime.InteropServices.Marshal]::SizeOf([type][Win32WindowHelper+INPUT]))
+        Write-Host "       [palette-hotkey] SendInput scan-code events=$n"
+    })
+    $tryMethods.Add({ Send-WindowKeyChord -WindowHandle $WindowHandle -Chord 'Ctrl+Shift+P' })
 
-    Start-Sleep -Milliseconds 80
-    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LCONTROL, 0, 0, [UIntPtr]::Zero)
-    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LSHIFT, 0, 0, [UIntPtr]::Zero)
-    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_P, 0, 0, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 40
-    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_P, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
-    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LSHIFT, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
-    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LCONTROL, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
-    Write-Host '       [palette-hotkey] keybd_event LCtrl+LShift+P'
+    $methodNames = @('SendKeys', 'keybd_event', 'SendInput-scan', 'SendInput-vk')
+    $idx = 0
+    foreach ($m in $tryMethods) {
+        [Win32WindowHelper]::PrepareWindowForSyntheticInput($WindowHandle)
+        & $m
+        Start-Sleep -Milliseconds 600
+        if ($WelcomeSha256ForProbe) {
+            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $probePath
+            $probe = Get-FileSha256Hex -Path $probePath
+            Write-Host "       [palette-hotkey] probe after $($methodNames[$idx]) sha=$probe"
+            if ($probe -and ($probe -ne $WelcomeSha256ForProbe)) {
+                Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue
+                return @{ Delivered = $true; Method = "Ctrl+Shift+P via $($methodNames[$idx])" }
+            }
+        }
+        $idx++
+        Send-WindowEscapeKey -WindowHandle $WindowHandle | Out-Null
+        Start-Sleep -Milliseconds 350
+    }
 
-    Send-WindowKeyChord -WindowHandle $WindowHandle -Chord 'Ctrl+Shift+P'
-
-    $ctrl = [IntPtr]::new(0x11)
-    $shift = [IntPtr]::new(0x10)
-    $pKey = [IntPtr]::new(0x50)
-    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_KEYDOWN, $ctrl, [IntPtr]::Zero)
-    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_KEYDOWN, $shift, [IntPtr]::Zero)
-    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_KEYDOWN, $pKey, [IntPtr]::Zero)
-    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_KEYUP, $pKey, [IntPtr]::Zero)
-    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_KEYUP, $shift, [IntPtr]::Zero)
-    [void][Win32WindowHelper]::SendMessage($WindowHandle, [Win32WindowHelper]::WM_KEYUP, $ctrl, [IntPtr]::Zero)
-    Write-Host '       [palette-hotkey] SendMessage WM_KEY* Ctrl+Shift+P'
-    return $true
+    Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue
+    return @{ Delivered = $false; Method = $null }
 }
 
 function Invoke-StatusBarCmdPaletteClick {
