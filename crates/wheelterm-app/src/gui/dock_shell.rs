@@ -10,7 +10,6 @@ use super::terminal_view::TerminalPanel;
 use super::tunnel_dock::TunnelDockPanel;
 use super::welcome_panel::WelcomePanel;
 use crate::vm::{ActivityRailView, ChromeLayoutState, DockNode, DockSessionRegistry, SplitAxis};
-use gpui_kit::Entity;
 
 pub fn workspace_shell(
     chrome: &ChromeLayoutState,
