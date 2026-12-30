@@ -136,7 +136,14 @@ fn command_from_config(config: &LocalShellTransportConfig) -> CommandBuilder {
 }
 
 fn default_shell() -> String {
-    std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
+    #[cfg(windows)]
+    {
+        std::env::var("COMSPEC").unwrap_or_else(|_| String::from(r"C:\Windows\System32\cmd.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
+    }
 }
 
 #[async_trait]
