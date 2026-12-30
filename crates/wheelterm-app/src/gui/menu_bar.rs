@@ -11,15 +11,24 @@ pub enum MenuAction {
     CommandPalette,
     NewSshProfile,
     NewLocalShell,
+    NewSerialProfile,
     ImportSshConfig,
+    Copy,
+    Paste,
+    FindInTerminal,
     SplitHorizontal,
     SplitVertical,
     ToggleSidebar,
     ToggleSyncInput,
+    CloseTab,
     LockScreen,
     OpenLogs,
     ExportDiagnostics,
     ShowRuntimeHealth,
+    StartSessionLog,
+    StopSessionLog,
+    OpenTunnels,
+    OpenSftp,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -48,6 +57,11 @@ const TOP_MENUS: &[TopMenuSpec] = &[
                 shortcut: None,
             },
             MenuItemSpec {
+                label: "New Serial Profile…",
+                action: MenuAction::NewSerialProfile,
+                shortcut: None,
+            },
+            MenuItemSpec {
                 label: "New Local Shell…",
                 action: MenuAction::NewLocalShell,
                 shortcut: None,
@@ -61,15 +75,53 @@ const TOP_MENUS: &[TopMenuSpec] = &[
     },
     TopMenuSpec {
         title: "Edit",
-        items: &[],
+        items: &[
+            MenuItemSpec {
+                label: "Copy",
+                action: MenuAction::Copy,
+                shortcut: None,
+            },
+            MenuItemSpec {
+                label: "Paste",
+                action: MenuAction::Paste,
+                shortcut: None,
+            },
+            MenuItemSpec {
+                label: "Find in Terminal…",
+                action: MenuAction::FindInTerminal,
+                shortcut: Some(KeymapAction::FindInTerminal),
+            },
+        ],
     },
     TopMenuSpec {
         title: "Session",
-        items: &[MenuItemSpec {
-            label: "Command Palette…",
-            action: MenuAction::CommandPalette,
-            shortcut: Some(KeymapAction::CommandPalette),
-        }],
+        items: &[
+            MenuItemSpec {
+                label: "Command Palette…",
+                action: MenuAction::CommandPalette,
+                shortcut: Some(KeymapAction::CommandPalette),
+            },
+            MenuItemSpec {
+                label: "Close Tab",
+                action: MenuAction::CloseTab,
+                shortcut: None,
+            },
+            MenuItemSpec {
+                label: "Toggle Sync Input",
+                action: MenuAction::ToggleSyncInput,
+                shortcut: Some(KeymapAction::ToggleSyncInput),
+            },
+            MenuItemSpec {
+                label: "Start Session Log",
+                action: MenuAction::StartSessionLog,
+                shortcut: None,
+            },
+            MenuItemSpec {
+                label: "Stop Session Log",
+                action: MenuAction::StopSessionLog,
+                shortcut: None,
+            },
+        ],
     },
     TopMenuSpec {
         title: "View",
@@ -90,9 +142,14 @@ const TOP_MENUS: &[TopMenuSpec] = &[
                 shortcut: Some(KeymapAction::ToggleSidebar),
             },
             MenuItemSpec {
-                label: "Toggle Sync Input",
-                action: MenuAction::ToggleSyncInput,
-                shortcut: Some(KeymapAction::ToggleSyncInput),
+                label: "Tunnels Panel",
+                action: MenuAction::OpenTunnels,
+                shortcut: None,
+            },
+            MenuItemSpec {
+                label: "SFTP Panel",
+                action: MenuAction::OpenSftp,
+                shortcut: None,
             },
             MenuItemSpec {
                 label: "Zoom In",

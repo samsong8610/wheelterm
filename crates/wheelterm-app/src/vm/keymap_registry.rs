@@ -23,6 +23,7 @@ pub enum KeymapAction {
     ImportSshConfig,
     OpenDiagnostics,
     OpenLogs,
+    FindInTerminal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -241,6 +242,7 @@ impl KeymapAction {
         KeymapAction::ImportSshConfig,
         KeymapAction::OpenDiagnostics,
         KeymapAction::OpenLogs,
+        KeymapAction::FindInTerminal,
     ];
 }
 
@@ -308,6 +310,7 @@ fn preset_bindings(preset: KeymapPresetId) -> Vec<(KeymapAction, KeyChord)> {
             (A::ZoomIn, mod_cmd("equals", false)),
             (A::ZoomOut, mod_cmd("minus", false)),
             (A::ZoomReset, mod_cmd("0", false)),
+            (A::FindInTerminal, mod_cmd("f", false)),
         ],
         P::VsCode => vec![
             (A::CommandPalette, mod_cmd("p", true)),

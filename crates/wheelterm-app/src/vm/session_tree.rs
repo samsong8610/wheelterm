@@ -19,7 +19,7 @@ pub enum SessionTreeNode {
     },
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SessionTreeModel {
     pub roots: Vec<SessionTreeNode>,
 }

@@ -14,6 +14,7 @@ pub struct TerminalInteractionState {
     pub search_open: bool,
     pub search_query: String,
     pub search_mode: SearchMode,
+    pub case_sensitive: bool,
     pub match_index: usize,
     pub matches: Vec<TextMatch>,
     pub search_error: Option<String>,
@@ -21,14 +22,29 @@ pub struct TerminalInteractionState {
 }
 
 impl TerminalInteractionState {
+    pub fn close_search(&mut self) {
+        self.search_open = false;
+        self.search_query.clear();
+        self.matches.clear();
+        self.match_index = 0;
+        self.search_error = None;
+    }
+
+    pub fn open_search(&mut self) {
+        self.search_open = true;
+    }
+
     pub fn toggle_search(&mut self) {
-        self.search_open = !self.search_open;
-        if !self.search_open {
-            self.search_query.clear();
-            self.matches.clear();
-            self.match_index = 0;
-            self.search_error = None;
+        if self.search_open {
+            self.close_search();
+        } else {
+            self.open_search();
         }
+    }
+
+    pub fn toggle_case_sensitive(&mut self) {
+        self.case_sensitive = !self.case_sensitive;
+        self.match_index = 0;
     }
 
     pub fn set_query(&mut self, query: String) {
@@ -62,6 +78,7 @@ impl TerminalInteractionState {
         Some(self.matches[self.match_index])
     }
 
+    /// Previous match; when invoked with `wrap_forward`, behaves like Shift+Enter (backward step).
     pub fn prev_match(&mut self) -> Option<TextMatch> {
         if self.matches.is_empty() {
             return None;
@@ -127,5 +144,26 @@ mod tests {
         state.toggle_search();
         assert!(!state.search_open);
         assert!(state.search_query.is_empty());
+    }
+
+    #[test]
+    fn esc_closes_via_close_search() {
+        let mut state = TerminalInteractionState {
+            search_open: true,
+            search_query: "find".into(),
+            ..Default::default()
+        };
+        state.close_search();
+        assert!(!state.search_open);
+        assert!(state.search_query.is_empty());
+    }
+
+    #[test]
+    fn case_toggle_resets_index() {
+        let mut state = TerminalInteractionState::default();
+        state.match_index = 2;
+        state.toggle_case_sensitive();
+        assert!(state.case_sensitive);
+        assert_eq!(state.match_index, 0);
     }
 }

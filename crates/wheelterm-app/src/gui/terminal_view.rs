@@ -108,7 +108,7 @@ impl TerminalPanel {
         if keystroke.key == "escape" {
             let mut interaction = self.interaction.lock();
             if interaction.search_open {
-                interaction.toggle_search();
+                interaction.close_search();
                 cx.notify();
                 return;
             }
@@ -121,6 +121,11 @@ impl TerminalPanel {
         let mut interaction = self.interaction.lock();
         if interaction.search_open {
             if keystroke.key == "enter" {
+                if keystroke.modifiers.shift {
+                    interaction.prev_match();
+                    cx.notify();
+                    return;
+                }
                 let query = self.search_input.read(cx).value().to_string();
                 interaction.set_query(query);
                 drop(interaction);
@@ -205,6 +210,15 @@ impl TerminalPanel {
         } else {
             self.session_write(data);
         }
+    }
+
+    pub fn toggle_search_panel(&mut self, cx: &mut Context<Self>) {
+        self.interaction.lock().toggle_search();
+        cx.notify();
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.engine.lock().selection_text().is_some()
     }
 
     pub fn confirm_paste(&mut self, cx: &mut Context<Self>) -> bool {
@@ -387,6 +401,7 @@ impl Render for TerminalPanel {
             .bg(term_bg)
             .text_color(term_fg)
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .when_some(sync_badge, |el, badge| el.child(badge))
@@ -395,14 +410,32 @@ impl Render for TerminalPanel {
                 this.handle_keystroke(&event.keystroke, cx);
             }))
             .when(search_open, |el| {
+                let case = self.interaction.lock().case_sensitive;
                 el.child(
                     div()
+                        .id("terminal-inline-search")
+                        .absolute()
+                        .right(px(8.))
+                        .top(px(8.))
                         .flex()
+                        .items_center()
                         .gap_2()
-                        .p_1()
-                        .bg(rgb(0x333333))
+                        .px_2()
+                        .py_1()
+                        .bg(rgb(0x1e1e1e))
+                        .border_1()
+                        .border_color(rgb(0x555555))
+                        .text_color(rgb(0xf0f0f0))
                         .child(Input::new(&self.search_input))
-                        .child(match_label),
+                        .child(match_label)
+                        .child(
+                            div()
+                                .id("search-case-toggle")
+                                .cursor_pointer()
+                                .text_color(if case { rgb(0xffffff) } else { rgb(0x888888) })
+                                .child("Aa"),
+                        )
+                        .child("Enter/Shift+Enter"),
                 )
             })
             .child(

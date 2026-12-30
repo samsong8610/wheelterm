@@ -1,5 +1,7 @@
 //! Vertical activity rail (Sessions / Tunnels / SFTP).
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, MouseButton};
 
@@ -21,9 +23,13 @@ impl ActivityRail {
         let tokens = WheelTermTheme::wheelterm_dark().ui;
         let rail_bg = token_bg(tokens.activity_rail, cx);
         let buttons = [
-            (ActivityRailView::Sessions, "S", "Sessions"),
-            (ActivityRailView::Tunnels, "T", "Tunnels"),
-            (ActivityRailView::Sftp, "F", "SFTP"),
+            (
+                ActivityRailView::Sessions,
+                IconName::FolderTree,
+                "rail-sessions",
+            ),
+            (ActivityRailView::Tunnels, IconName::Network, "rail-tunnels"),
+            (ActivityRailView::Sftp, IconName::HardDrive, "rail-sftp"),
         ];
         div()
             .id("activity-rail")
@@ -35,13 +41,8 @@ impl ActivityRail {
             .bg(rail_bg)
             .border_r_1()
             .border_color(token_bg(tokens.border, cx))
-            .children(buttons.into_iter().map(|(view, glyph, _tip)| {
+            .children(buttons.into_iter().map(|(view, icon, id)| {
                 let is_active = active == view;
-                let id = match view {
-                    ActivityRailView::Sessions => "rail-sessions",
-                    ActivityRailView::Tunnels => "rail-tunnels",
-                    ActivityRailView::Sftp => "rail-sftp",
-                };
                 div()
                     .id(id)
                     .w_full()
@@ -49,23 +50,21 @@ impl ActivityRail {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(13.))
                     .cursor_pointer()
                     .bg(if is_active {
                         token_bg(tokens.primary, cx)
                     } else {
                         rail_bg
                     })
-                    .text_color(if is_active {
+                    .child(Icon::new(icon).text_color(if is_active {
                         token_bg(tokens.primary_foreground, cx)
                     } else {
                         token_bg(tokens.muted_foreground, cx)
-                    })
+                    }))
                     .on_mouse_down(MouseButton::Left, {
                         let on_select = on_select.clone();
                         cx.listener(move |state, _, window, cx| on_select(state, view, window, cx))
                     })
-                    .child(glyph)
             }))
     }
 }
