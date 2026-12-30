@@ -13,6 +13,7 @@ mod paste_confirm;
 mod profile_editor;
 mod session_tree;
 mod sftp_panel;
+mod shell_layout;
 mod ssh_config_import;
 mod sync_input;
 mod tab_render_policy;
@@ -20,6 +21,7 @@ mod terminal_interaction;
 mod transport_connect;
 mod transport_profiles;
 mod tunnel_panel;
+mod ui_shell;
 mod vault_gate;
 mod vault_password;
 
@@ -40,6 +42,9 @@ pub use profile_editor::{
 };
 pub use session_tree::{SessionTreeModel, SessionTreeNode};
 pub use sftp_panel::{SftpPanelModel, TransferDirection, TransferTask, TransferTaskState};
+pub use shell_layout::{
+    main_area_fraction, MIN_MAIN_AREA_FRACTION, SIDE_RAIL_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
+};
 pub use ssh_config_import::SshConfigImportModel;
 pub use sync_input::{SyncGroupId, SyncIndicator, SyncInputRegistry};
 pub use tab_render_policy::{TabRenderCoordinator, TabRenderMode};
@@ -50,6 +55,7 @@ pub use transport_profiles::{
     SerialProfileDraft,
 };
 pub use tunnel_panel::{NewTunnelDraft, TunnelKindDraft, TunnelPanelModel};
+pub use ui_shell::{ShellThemeMode, UiShellConfig};
 pub use vault_gate::{
     change_vault_password_validated, create_vault_with_validated_password, LocalVaultChoice,
     VaultGateState, VaultOperationError,

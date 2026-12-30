@@ -1,8 +1,11 @@
 //! Modal flow to change encrypted vault master password.
 
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, rgb, Context, Entity, Window};
+use gpui_kit::{div, px, Context, Entity, Window};
+
+use super::ui_theme::{modal_card_surface, modal_scrim, primary_button_surface};
 
 pub struct VaultChangePasswordUi {
     pub open: bool,
@@ -59,84 +62,86 @@ impl VaultChangePasswordUi {
 
     pub fn render_modal(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         if !self.open {
             return None;
         }
         let err = self.error_message.clone();
+        let theme = cx.theme();
+        let (card_bg, card_border, card_fg) = modal_card_surface(cx);
+        let (primary_bg, primary_fg) = primary_button_surface(cx);
         Some(
-            div()
-                .absolute()
-                .size_full()
-                .bg(rgb(0x000000))
-                .opacity(0.7)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .w(px(380.))
-                        .p_4()
-                        .bg(rgb(0x2d2d30))
-                        .border_1()
-                        .border_color(rgb(0x555555))
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_color(rgb(0xffffff))
-                                .text_size(px(16.))
-                                .child("修改保险库主密码"),
-                        )
-                        .child(div().text_color(rgb(0xcccccc)).child("当前主密码"))
-                        .child(Input::new(&self.current_input))
-                        .child(
-                            div()
-                                .text_color(rgb(0xcccccc))
-                                .child("新主密码（至少 8 位）"),
-                        )
-                        .child(Input::new(&self.new_input))
-                        .child(div().text_color(rgb(0xcccccc)).child("确认新主密码"))
-                        .child(Input::new(&self.confirm_input))
-                        .when(!err.is_empty(), |el| {
-                            el.child(div().text_color(rgb(0xff6666)).child(err))
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .id("vault-change-submit")
-                                        .cursor_pointer()
-                                        .px_3()
-                                        .py_1()
-                                        .bg(rgb(0x3d5a80))
-                                        .text_color(rgb(0xffffff))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.submit_pending = true;
-                                            cx.notify();
-                                        }))
-                                        .child("保存"),
-                                )
-                                .child(
-                                    div()
-                                        .id("vault-change-cancel")
-                                        .cursor_pointer()
-                                        .px_3()
-                                        .py_1()
-                                        .text_color(rgb(0xaaaaaa))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_pending = true;
-                                            cx.notify();
-                                        }))
-                                        .child("取消"),
-                                ),
-                        ),
-                ),
+            div().absolute().inset_0().child(modal_scrim(cx)).child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("vault-change-modal")
+                            .w(px(400.))
+                            .p_4()
+                            .bg(card_bg)
+                            .border_1()
+                            .border_color(card_border)
+                            .rounded(px(8.))
+                            .text_color(card_fg)
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .child("Change Vault Master Password"),
+                            )
+                            .child(div().child("Current master password"))
+                            .child(Input::new(&self.current_input))
+                            .child(div().child("New master password (min. 8 characters)"))
+                            .child(Input::new(&self.new_input))
+                            .child(div().child("Confirm new master password"))
+                            .child(Input::new(&self.confirm_input))
+                            .when(!err.is_empty(), |el| {
+                                el.child(div().text_color(theme.danger).child(err))
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("vault-change-submit")
+                                            .cursor_pointer()
+                                            .px_3()
+                                            .py_1()
+                                            .rounded(px(4.))
+                                            .bg(primary_bg)
+                                            .text_color(primary_fg)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.submit_pending = true;
+                                                cx.notify();
+                                            }))
+                                            .child("Save"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("vault-change-cancel")
+                                            .cursor_pointer()
+                                            .px_3()
+                                            .py_1()
+                                            .text_color(theme.muted_foreground)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cancel_pending = true;
+                                                cx.notify();
+                                            }))
+                                            .child("Cancel"),
+                                    ),
+                            ),
+                    ),
+            ),
         )
     }
 }

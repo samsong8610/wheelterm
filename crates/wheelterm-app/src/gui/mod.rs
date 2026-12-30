@@ -2,6 +2,7 @@
 
 mod bridge;
 mod command_palette_ui;
+mod dock_shell;
 mod lock_screen_ui;
 mod modals;
 mod profile_form;
@@ -12,8 +13,10 @@ mod ssh_import_modal;
 mod terminal_view;
 mod transport_forms;
 mod tunnel_dock;
+mod ui_theme;
 mod vault_change_password_ui;
 mod vault_setup_ui;
+mod welcome_panel;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -22,9 +25,8 @@ use wheelterm_core::SessionLoggerMiddleware;
 use wheelterm_storage::{EncryptedVaultSecretStore, VaultConfig};
 
 use bridge::{SessionBridge, UiSessionEvent};
-use gpui_kit::component::dock::{
-    panel_handle, BasePanel, DockArea, DockLayout, DockSkin, Panel, PanelEvent,
-};
+use gpui_kit::component::dock::{panel_handle, DockArea, DockLayout, DockSkin, PanelEvent};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, px, rgb, size, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -39,6 +41,7 @@ use tunnel_dock::{TunnelDockPanel, TunnelPanelAction};
 use uuid::Uuid;
 use vault_change_password_ui::VaultChangePasswordUi;
 use vault_setup_ui::VaultSetupUi;
+use welcome_panel::{WelcomeAction, WelcomePanel};
 use wheelterm_core::{Profile, ProfileId, TransportConfig};
 use wheelterm_storage::{KeyringSecretStore, SqliteProfileStore};
 use wheelterm_terminal::TerminalEngine;
@@ -56,6 +59,7 @@ use crate::vm::{
     LockScreenController, LockUnlockOutcome, PaletteAction, ProfileEditorService, ReconnectPolicy,
     SessionIntent, SessionPlan, SessionTreeModel, SplitAxis, SshAuthMethod, SshProfileDraft,
     SyncInputRegistry, TabId, TabRenderCoordinator, VaultGateState, VaultOperationError,
+    STATUS_BAR_HEIGHT_PX,
 };
 
 pub use bridge::SessionBridge as Bridge;
@@ -68,6 +72,7 @@ pub fn run(paths: &wheelterm_core::WheeltermPaths) -> anyhow::Result<()> {
         .run(move |cx: &mut App| {
             tracing::info!("gpui application launched, calling gpui_kit::init");
             gpui_kit::init(cx);
+            ui_theme::apply_dark_theme(None, cx);
 
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(
@@ -122,6 +127,7 @@ pub struct AppState {
     profiles: HashMap<ProfileId, Profile>,
     sidebar: Entity<SessionSidebar>,
     tunnel_panel: Entity<TunnelDockPanel>,
+    welcome: Entity<WelcomePanel>,
     profile_form: Option<Entity<ProfileFormPanel>>,
     transport_form: Option<Entity<TransportProfileFormPanel>>,
     terminals: HashMap<usize, Entity<TerminalPanel>>,
@@ -155,6 +161,7 @@ impl AppState {
         paths: &wheelterm_core::WheeltermPaths,
     ) -> Self {
         tracing::info!("AppState::new begin");
+        ui_theme::apply_dark_theme(Some(window), cx);
         tracing::info!(path = %paths.root.display(), "using wheelterm data directory");
         if let Err(err) = std::fs::create_dir_all(&paths.root) {
             tracing::warn!(error = %err, "could not create data directory");
@@ -171,22 +178,7 @@ impl AppState {
 
         let sidebar = cx.new(|cx| SessionSidebar::new(window, cx));
         let tunnel_panel = cx.new(|cx| TunnelDockPanel::new(window, cx));
-
-        let layout = DockLayout::h_split()
-            .child(
-                DockLayout::h_split()
-                    .child(
-                        DockLayout::tabs().panel_view(panel_handle(sidebar.clone()), cx),
-                        None,
-                    )
-                    .child(
-                        DockLayout::tabs().panel_view(panel_handle(tunnel_panel.clone()), cx),
-                        None,
-                    ),
-                None,
-            )
-            .child(DockLayout::tabs(), None);
-        area.update(cx, |dock, cx| dock.set_center(layout, window, cx));
+        let welcome = cx.new(|cx| WelcomePanel::new(cx));
 
         let log_path = paths.default_session_log_path();
         let session_logger = Arc::new(SessionLoggerMiddleware::new(
@@ -245,6 +237,7 @@ impl AppState {
             profiles: HashMap::new(),
             sidebar,
             tunnel_panel,
+            welcome,
             profile_form: None,
             transport_form: None,
             terminals: HashMap::new(),
@@ -277,8 +270,71 @@ impl AppState {
             state.status = "Restored layout — reconnect open profiles from sidebar".into();
         }
         state.spawn_bridge(window, cx);
+        state.apply_dock_layout(window, cx);
         tracing::info!("AppState::new complete (profile load deferred to first frame)");
         state
+    }
+
+    fn main_column_layout(&self, cx: &App) -> DockLayout {
+        let mut right = DockLayout::tabs().active_index(self.main_dock_active_index());
+        right = right.panel_view(panel_handle(self.welcome.clone()), cx);
+        if let Some(form) = &self.profile_form {
+            right = right.panel_view(panel_handle(form.clone()), cx);
+        }
+        if let Some(form) = &self.transport_form {
+            right = right.panel_view(panel_handle(form.clone()), cx);
+        }
+        for term in self.terminals.values() {
+            right = right.panel_view(panel_handle(term.clone()), cx);
+        }
+        right
+    }
+
+    fn main_dock_active_index(&self) -> usize {
+        if self.profile_form.is_some() {
+            return 1;
+        }
+        if self.transport_form.is_some() {
+            return 1 + usize::from(self.profile_form.is_some());
+        }
+        if self.terminals.is_empty() {
+            return 0;
+        }
+        1 + self.terminals.len() - 1
+    }
+
+    fn apply_dock_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let main_column = self.main_column_layout(cx);
+        let layout =
+            dock_shell::workspace_shell(&self.sidebar, &self.tunnel_panel, main_column, cx);
+        self.dock
+            .update(cx, |dock, cx| dock.set_center(layout, window, cx));
+    }
+
+    fn poll_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let action = self.welcome.update(cx, |w, _| w.take_action());
+        let Some(action) = action else {
+            return;
+        };
+        match action {
+            WelcomeAction::NewSshProfile => {
+                self.show_profile_form(ProfileFormMode::Create, window, cx);
+            }
+            WelcomeAction::NewLocalShellProfile => {
+                self.show_transport_form(
+                    TransportFormMode::Create(TransportFormKind::LocalShell),
+                    window,
+                    cx,
+                );
+            }
+            WelcomeAction::ImportSshConfig => {
+                self.handle_palette_action(PaletteAction::ImportSshConfig, window, cx);
+            }
+            WelcomeAction::OpenCommandPalette => {
+                self.command_palette.open = true;
+                cx.notify();
+            }
+        }
     }
 
     fn spawn_bridge(&self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -578,10 +634,7 @@ impl AppState {
         self.tab_render.set_active_slot(Some(slot));
         self.refresh_sync_indicators(cx);
         self.persist_workspace();
-        self.dock.update(cx, |dock, cx| {
-            let layout = DockLayout::tabs().panel_view(panel_handle(term), cx);
-            dock.set_center(layout, window, cx);
-        });
+        self.apply_dock_layout(window, cx);
         cx.notify();
     }
 
@@ -795,10 +848,7 @@ impl AppState {
             }
         }
         self.profile_form = Some(form.clone());
-        self.dock.update(cx, |dock, cx| {
-            let layout = DockLayout::tabs().panel_view(panel_handle(form), cx);
-            dock.set_center(layout, window, cx);
-        });
+        self.apply_dock_layout(window, cx);
     }
 
     fn show_transport_form(
@@ -826,10 +876,7 @@ impl AppState {
         }
         self.transport_form = Some(form.clone());
         self.profile_form = None;
-        self.dock.update(cx, |dock, cx| {
-            let layout = DockLayout::tabs().panel_view(panel_handle(form), cx);
-            dock.set_center(layout, window, cx);
-        });
+        self.apply_dock_layout(window, cx);
     }
 
     fn poll_transport_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -848,6 +895,7 @@ impl AppState {
         });
         if cancel {
             self.transport_form = None;
+            self.apply_dock_layout(window, cx);
             cx.notify();
             return;
         }
@@ -873,6 +921,7 @@ impl AppState {
                     self.profiles.insert(profile.id, profile);
                     self.transport_form = None;
                     self.reload_profiles(window, cx);
+                    self.apply_dock_layout(window, cx);
                 }
                 Err(err) => {
                     form_ent.update(cx, |f, cx| {
@@ -900,6 +949,7 @@ impl AppState {
         });
         if cancel {
             self.profile_form = None;
+            self.apply_dock_layout(window, cx);
             cx.notify();
             return;
         }
@@ -914,6 +964,7 @@ impl AppState {
                     self.profiles.insert(profile.id, profile);
                     self.profile_form = None;
                     self.reload_profiles(window, cx);
+                    self.apply_dock_layout(window, cx);
                 }
                 Err(err) => {
                     form_ent.update(cx, |f, cx| {
@@ -1233,6 +1284,7 @@ impl Render for AppState {
             self.on_bridge_event(ev, cx);
         }
         self.poll_sidebar(window, cx);
+        self.poll_welcome(window, cx);
         self.poll_profile_form(window, cx);
         self.poll_transport_form(window, cx);
         self.poll_tunnel_panel(cx);
@@ -1247,7 +1299,7 @@ impl Render for AppState {
             cx.notify();
         }
 
-        let setup_overlay = self.vault_gate.needs_initial_setup().then(|| {
+        let setup_overlay = self.vault_gate.vault_setup_visible().then(|| {
             self.vault_setup_ui
                 .update(cx, |ui, cx| ui.render_overlay(window, cx))
         });
@@ -1273,135 +1325,145 @@ impl Render for AppState {
         let paste_modal = matches!(self.modals.host_key, HostKeyModal::None)
             .then(|| self.modals.render_paste(cx))
             .flatten();
+        let theme = cx.theme();
+        let status_bar = div()
+            .id("status-bar")
+            .flex_shrink_0()
+            .h(px(STATUS_BAR_HEIGHT_PX))
+            .w_full()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(theme.secondary)
+            .text_color(theme.secondary_foreground)
+            .text_size(px(12.))
+            .child(self.status.clone())
+            .child(
+                div()
+                    .id("health-summary")
+                    .child(health_snapshot.status_bar_summary()),
+            )
+            .child(
+                div()
+                    .id("open-logs")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.handle_palette_action(PaletteAction::OpenLogsFolder, window, cx);
+                    }))
+                    .child("Logs"),
+            )
+            .child(
+                div()
+                    .id("export-diagnostics")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.handle_palette_action(
+                            PaletteAction::ExportDiagnosticsBundle,
+                            window,
+                            cx,
+                        );
+                    }))
+                    .child("Diag ZIP"),
+            )
+            .child(
+                div()
+                    .id("runtime-health")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.handle_palette_action(PaletteAction::ShowRuntimeHealth, window, cx);
+                    }))
+                    .child("Health"),
+            )
+            .child(
+                div()
+                    .id("split-h")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.split_dock(SplitAxis::Horizontal, window, cx);
+                    }))
+                    .child("Split H"),
+            )
+            .child(
+                div()
+                    .id("split-v")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.split_dock(SplitAxis::Vertical, window, cx);
+                    }))
+                    .child("Split V"),
+            )
+            .child(
+                div()
+                    .id("sync-off")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this
+                            .sync_input
+                            .lock()
+                            .map(|mut s| s.disable_sync_for_focused())
+                            .unwrap_or(false)
+                        {
+                            this.refresh_sync_indicators(cx);
+                        }
+                        cx.notify();
+                    }))
+                    .child("Sync Off"),
+            )
+            .child(
+                div()
+                    .id("cmd-palette")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.command_palette.toggle();
+                        cx.notify();
+                    }))
+                    .child("Cmd+Palette"),
+            )
+            .child(
+                div()
+                    .id("lock-screen")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.lock_ui.update(cx, |ui, _| {
+                            ui.keyring_only = this.vault_gate.keyring_only();
+                        });
+                        this.lock_screen.lock_manual(this.vault.as_ref());
+                        if this.vault_gate.keyring_only() {
+                            this.status = "已锁定（仅 Keyring 模式 — 无本地加密保险库）".into();
+                        }
+                        cx.notify();
+                    }))
+                    .child("Lock"),
+            );
         div()
             .size_full()
             .relative()
+            .overflow_hidden()
             .track_focus(&self.focus)
             .on_key_down(
                 cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                     this.handle_global_keystroke(&event.keystroke, window, cx);
                 }),
             )
-            .child(self.dock.clone())
             .child(
                 div()
-                    .absolute()
-                    .bottom_0()
-                    .p_2()
                     .flex()
-                    .gap_2()
-                    .child(self.status.clone())
+                    .flex_col()
+                    .size_full()
                     .child(
                         div()
-                            .id("health-summary")
-                            .child(health_snapshot.status_bar_summary()),
+                            .flex_1()
+                            .min_h(px(0.))
+                            .w_full()
+                            .child(self.dock.clone()),
                     )
-                    .child(
-                        div()
-                            .id("open-logs")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.handle_palette_action(
-                                    PaletteAction::OpenLogsFolder,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child("Logs"),
-                    )
-                    .child(
-                        div()
-                            .id("export-diagnostics")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.handle_palette_action(
-                                    PaletteAction::ExportDiagnosticsBundle,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child("Diag ZIP"),
-                    )
-                    .child(
-                        div()
-                            .id("runtime-health")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.handle_palette_action(
-                                    PaletteAction::ShowRuntimeHealth,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child("Health"),
-                    )
-                    .child(
-                        div()
-                            .id("split-h")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.split_dock(SplitAxis::Horizontal, window, cx);
-                            }))
-                            .child("Split H"),
-                    )
-                    .child(
-                        div()
-                            .id("split-v")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.split_dock(SplitAxis::Vertical, window, cx);
-                            }))
-                            .child("Split V"),
-                    )
-                    .child(
-                        div()
-                            .id("sync-off")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this
-                                    .sync_input
-                                    .lock()
-                                    .map(|mut s| s.disable_sync_for_focused())
-                                    .unwrap_or(false)
-                                {
-                                    this.refresh_sync_indicators(cx);
-                                }
-                                cx.notify();
-                            }))
-                            .child("Sync Off"),
-                    )
-                    .child(
-                        div()
-                            .id("cmd-palette")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.command_palette.toggle();
-                                cx.notify();
-                            }))
-                            .child("Cmd+Palette"),
-                    )
-                    .child(
-                        div()
-                            .id("lock-screen")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.lock_ui.update(cx, |ui, _| {
-                                    ui.keyring_only = this.vault_gate.keyring_only();
-                                });
-                                this.lock_screen.lock_manual(this.vault.as_ref());
-                                if this.vault_gate.keyring_only() {
-                                    this.status =
-                                        "已锁定（仅 Keyring 模式 — 无本地加密保险库）".into();
-                                }
-                                cx.notify();
-                            }))
-                            .child("Lock"),
-                    ),
+                    .child(status_bar),
             )
             .when_some(host_modal, |el, m| el.child(m))
             .when_some(paste_modal, |el, m| el.child(m))
             .when_some(
-                command_palette_ui::render_command_palette(&self.command_palette),
+                command_palette_ui::render_command_palette(&self.command_palette, cx),
                 |el, palette| el.child(palette),
             )
             .when_some(setup_overlay, |el, overlay| el.child(overlay))
