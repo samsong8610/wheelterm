@@ -137,6 +137,32 @@ impl Render for SessionSidebar {
                     .id("session-search")
                     .child(Input::new(&self.search_input)),
             )
+            .child(
+                div()
+                    .id("session-quick-new")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py_1()
+                    .child(quick_new_row(
+                        "sidebar-new-ssh",
+                        "+ New SSH Profile",
+                        SidebarAction::NewProfile,
+                        cx,
+                    ))
+                    .child(quick_new_row(
+                        "sidebar-new-serial",
+                        "+ New Serial Profile",
+                        SidebarAction::NewSerialProfile,
+                        cx,
+                    ))
+                    .child(quick_new_row(
+                        "sidebar-new-local",
+                        "+ New Local Shell Profile",
+                        SidebarAction::NewLocalShellProfile,
+                        cx,
+                    )),
+            )
             .children(rows.into_iter().map(|row| {
                 let collapsed = row
                     .group_id
@@ -161,6 +187,25 @@ impl Render for SessionSidebar {
                     }),
             )
     }
+}
+
+fn quick_new_row(
+    id: &'static str,
+    label: &'static str,
+    action: SidebarAction,
+    cx: &mut Context<SessionSidebar>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .py(px(3.))
+        .text_size(px(12.))
+        .text_color(cx.theme().link)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.pending_action = Some(action.clone());
+            cx.notify();
+        }))
+        .child(label)
 }
 
 fn render_row(

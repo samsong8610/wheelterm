@@ -1,5 +1,6 @@
 //! Pure-icon toolbar with shortcut tooltips from the keymap registry.
 
+use crate::gui::chrome_icons::TOOLBAR_ICONS;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
@@ -121,13 +122,13 @@ impl MainToolbar {
                 div()
                     .flex()
                     .items_center()
-                    .child(icon_button("tb-new-ssh", IconName::Plus, false, cx, {
+                    .child(icon_button("tb-new-ssh", TOOLBAR_ICONS[0], false, cx, {
                         let on_action = on_action.clone();
                         move |s, w, c| on_action(s, ToolbarAction::NewSsh, w, c)
                     }))
                     .child(icon_button(
                         "tb-local-shell",
-                        IconName::Terminal,
+                        TOOLBAR_ICONS[1],
                         false,
                         cx,
                         {
@@ -135,7 +136,7 @@ impl MainToolbar {
                             move |s, w, c| on_action(s, ToolbarAction::NewLocalShell, w, c)
                         },
                     ))
-                    .child(icon_button("tb-import-ssh", IconName::Import, false, cx, {
+                    .child(icon_button("tb-import-ssh", TOOLBAR_ICONS[2], false, cx, {
                         let on_action = on_action.clone();
                         move |s, w, c| on_action(s, ToolbarAction::ImportSshConfig, w, c)
                     })),
@@ -145,35 +146,29 @@ impl MainToolbar {
                 div()
                     .flex()
                     .items_center()
-                    .child(icon_button("tb-split-h", IconName::Columns2, false, cx, {
+                    .child(icon_button("tb-split-h", TOOLBAR_ICONS[3], false, cx, {
                         let on_action = on_action.clone();
                         move |s, w, c| on_action(s, ToolbarAction::SplitHorizontal, w, c)
                     }))
-                    .child(icon_button("tb-split-v", IconName::Rows2, false, cx, {
+                    .child(icon_button("tb-split-v", TOOLBAR_ICONS[4], false, cx, {
                         let on_action = on_action.clone();
                         move |s, w, c| on_action(s, ToolbarAction::SplitVertical, w, c)
                     }))
-                    .child(icon_button(
-                        "tb-sync",
-                        IconName::RefreshCcw,
-                        sync_active,
-                        cx,
-                        {
-                            let on_action = on_action.clone();
-                            move |s, w, c| on_action(s, ToolbarAction::ToggleSyncInput, w, c)
-                        },
-                    )),
+                    .child(icon_button("tb-sync", TOOLBAR_ICONS[5], sync_active, cx, {
+                        let on_action = on_action.clone();
+                        move |s, w, c| on_action(s, ToolbarAction::ToggleSyncInput, w, c)
+                    })),
             )
             .child(sep(cx))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .child(icon_button("tb-sidebar", IconName::PanelLeft, false, cx, {
+                    .child(icon_button("tb-sidebar", TOOLBAR_ICONS[6], false, cx, {
                         let on_action = on_action.clone();
                         move |s, w, c| on_action(s, ToolbarAction::ToggleSidebar, w, c)
                     }))
-                    .child(icon_button("tb-palette", IconName::Command, false, cx, {
+                    .child(icon_button("tb-palette", TOOLBAR_ICONS[7], false, cx, {
                         let on_action = on_action.clone();
                         move |s, w, c| on_action(s, ToolbarAction::CommandPalette, w, c)
                     })),
@@ -183,19 +178,19 @@ impl MainToolbar {
                 div()
                     .flex()
                     .items_center()
-                    .child(icon_button("tb-lock", IconName::LockKeyhole, false, cx, {
+                    .child(icon_button("tb-lock", TOOLBAR_ICONS[8], false, cx, {
                         let on_action = on_action.clone();
                         move |s, w, c| on_action(s, ToolbarAction::LockScreen, w, c)
                     }))
-                    .child(icon_button("tb-health", IconName::Activity, false, cx, {
+                    .child(icon_button("tb-health", TOOLBAR_ICONS[9], false, cx, {
                         let on_action = on_action.clone();
                         move |s, w, c| on_action(s, ToolbarAction::ShowRuntimeHealth, w, c)
                     }))
-                    .child(icon_button("tb-logs", IconName::FileText, false, cx, {
+                    .child(icon_button("tb-logs", TOOLBAR_ICONS[10], false, cx, {
                         let on_action = on_action.clone();
                         move |s, w, c| on_action(s, ToolbarAction::OpenLogs, w, c)
                     }))
-                    .child(icon_button("tb-diag", IconName::Package, false, cx, {
+                    .child(icon_button("tb-diag", TOOLBAR_ICONS[11], false, cx, {
                         let on_action = on_action.clone();
                         move |s, w, c| on_action(s, ToolbarAction::ExportDiagnostics, w, c)
                     })),

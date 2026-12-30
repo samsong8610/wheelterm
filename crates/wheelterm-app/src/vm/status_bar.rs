@@ -62,6 +62,14 @@ mod tests {
     }
 
     #[test]
+    fn long_cjk_status_fits_single_line_budget() {
+        let msg = "请初始化本地保险库主密码，或选择仅使用系统 Keyring";
+        let left = truncate_status_end(&status_bar_left_text(msg, 100), 72);
+        assert!(left.chars().count() <= 72);
+        assert!(!left.contains('\n'));
+    }
+
+    #[test]
     fn right_segments_include_lock_and_health() {
         let health = RuntimeHealthSnapshot {
             active_ssh_connections: 1,

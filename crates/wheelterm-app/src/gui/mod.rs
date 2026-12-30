@@ -2,6 +2,7 @@
 
 mod activity_rail;
 mod bridge;
+mod chrome_icons;
 mod command_palette_ui;
 mod context_menu_ui;
 mod dock_shell;
@@ -23,6 +24,7 @@ mod ui_theme;
 mod vault_change_password_ui;
 mod vault_setup_ui;
 mod welcome_panel;
+mod wheelterm_assets;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -86,7 +88,7 @@ pub fn run(paths: &wheelterm_core::WheeltermPaths) -> anyhow::Result<()> {
     tracing::info!("entering gui::run");
     let paths = paths.clone();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(wheelterm_assets::WheeltermAssets::for_app())
         .run(move |cx: &mut App| {
             tracing::info!("gpui application launched, calling gpui_kit::init");
             gpui_kit::init(cx);
@@ -2100,7 +2102,14 @@ impl Render for AppState {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(left_status),
+                    .child(
+                        div()
+                            .id("status-left-text")
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(left_status),
+                    ),
             )
             .child(
                 div()

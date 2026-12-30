@@ -5,6 +5,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, MouseButton};
 
+use crate::gui::chrome_icons::ACTIVITY_RAIL_ICONS;
 use crate::vm::{ActivityRailView, WheelTermTheme, ACTIVITY_RAIL_WIDTH_PX};
 
 pub struct ActivityRail;
@@ -25,11 +26,15 @@ impl ActivityRail {
         let buttons = [
             (
                 ActivityRailView::Sessions,
-                IconName::FolderTree,
+                ACTIVITY_RAIL_ICONS[0],
                 "rail-sessions",
             ),
-            (ActivityRailView::Tunnels, IconName::Network, "rail-tunnels"),
-            (ActivityRailView::Sftp, IconName::HardDrive, "rail-sftp"),
+            (
+                ActivityRailView::Tunnels,
+                ACTIVITY_RAIL_ICONS[1],
+                "rail-tunnels",
+            ),
+            (ActivityRailView::Sftp, ACTIVITY_RAIL_ICONS[2], "rail-sftp"),
         ];
         div()
             .id("activity-rail")
