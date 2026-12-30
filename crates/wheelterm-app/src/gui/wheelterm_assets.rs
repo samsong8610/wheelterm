@@ -18,14 +18,15 @@ impl WheeltermAssets {
 
 impl AssetSource for WheeltermAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        match Assets::load(path) {
+        let default = Assets;
+        match default.load(path) {
             Ok(Some(bytes)) => Ok(Some(bytes)),
-            Ok(None) | Err(_) => AllAssets::load(path),
+            Ok(None) | Err(_) => AllAssets.load(path),
         }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        AllAssets::list(path)
+        AllAssets.list(path)
     }
 }
 
