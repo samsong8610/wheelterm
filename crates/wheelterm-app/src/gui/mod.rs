@@ -1,9 +1,11 @@
 //! Phase 1 GPUI — profile tree, dock tabs/splits, tunnels, security modals.
 
+mod activity_rail;
 mod bridge;
 mod command_palette_ui;
 mod dock_shell;
 mod lock_screen_ui;
+mod menu_bar;
 mod modals;
 mod profile_form;
 mod runtime_health_ui;
@@ -11,6 +13,7 @@ mod session_sidebar;
 mod sftp_panel;
 mod ssh_import_modal;
 mod terminal_view;
+mod toolbar;
 mod transport_forms;
 mod tunnel_dock;
 mod ui_theme;
@@ -52,15 +55,20 @@ use crate::operability::{
     TunnelTrafficTotals,
 };
 use crate::vm::{
-    change_vault_password_validated, connect_and_open_terminal,
+    change_vault_password_validated, clamp_window_size, connect_and_open_terminal,
     create_vault_with_validated_password, local_shell_draft_from_profile, registry_with_transports,
-    serial_draft_from_profile, CommandPalette, ConnectionFlowController, HostKeyConfirmController,
-    HostKeyModal, LayoutRestoreController, LocalVaultChoice, LockScreenConfig,
+    serial_draft_from_profile, ActivityRailView, ChromeLayoutState, CommandPalette,
+    ConnectionFlowController, GpuiModifiers, HostKeyConfirmController, HostKeyModal, KeymapAction,
+    KeymapRegistry, LayoutRestoreController, LocalVaultChoice, LockScreenConfig,
     LockScreenController, LockUnlockOutcome, PaletteAction, ProfileEditorService, ReconnectPolicy,
     SessionIntent, SessionPlan, SessionTreeModel, SplitAxis, SshAuthMethod, SshProfileDraft,
-    SyncInputRegistry, TabId, TabRenderCoordinator, VaultGateState, VaultOperationError,
-    STATUS_BAR_HEIGHT_PX,
+    SyncInputRegistry, TabId, TabRenderCoordinator, UiZoomState, VaultGateState,
+    VaultOperationError, STATUS_BAR_HEIGHT_PX,
 };
+use activity_rail::ActivityRail;
+use menu_bar::{InWindowMenuBar, MenuAction};
+use sftp_panel::SftpPanel;
+use toolbar::{MainToolbar, ToolbarAction};
 
 pub use bridge::SessionBridge as Bridge;
 
@@ -74,12 +82,9 @@ pub fn run(paths: &wheelterm_core::WheeltermPaths) -> anyhow::Result<()> {
             gpui_kit::init(cx);
             ui_theme::apply_dark_theme(None, cx);
 
+            let (win_w, win_h) = clamp_window_size(1280.0, 800.0, 1280.0, 800.0);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(
-                    None,
-                    size(px(1280.0), px(800.0)),
-                    cx,
-                )),
+                window_bounds: Some(WindowBounds::centered(None, size(px(win_w), px(win_h)), cx)),
                 titlebar: Some(TitlebarOptions {
                     title: Some(SharedString::from("WheelTerm")),
                     ..Default::default()
@@ -152,6 +157,11 @@ pub struct AppState {
     disconnect_count: u64,
     tunnel_totals: TunnelTrafficTotals,
     health_notice: String,
+    keymap: KeymapRegistry,
+    chrome: ChromeLayoutState,
+    ui_zoom: UiZoomState,
+    sftp_panel: Entity<SftpPanel>,
+    open_menu_index: Option<usize>,
 }
 
 impl AppState {
@@ -178,6 +188,7 @@ impl AppState {
 
         let sidebar = cx.new(|cx| SessionSidebar::new(window, cx));
         let tunnel_panel = cx.new(|cx| TunnelDockPanel::new(window, cx));
+        let sftp_panel = cx.new(|cx| SftpPanel::new(window, cx));
         let welcome = cx.new(|cx| WelcomePanel::new(cx));
 
         let log_path = paths.default_session_log_path();
@@ -189,8 +200,14 @@ impl AppState {
         ));
         let mut connection_flow = ConnectionFlowController::default();
         let mut layout_restore = LayoutRestoreController::default();
+        let mut chrome = ChromeLayoutState::default();
+        let mut ui_zoom = UiZoomState::new();
         if let Ok(Some(restored)) = LayoutRestoreController::load_from_store(&profile_store) {
             restored.apply_layout_to(&mut connection_flow.dock);
+            if let Some(snap) = &restored.snapshot {
+                chrome = snap.chrome.clone();
+                ui_zoom = snap.ui_zoom;
+            }
             layout_restore = restored;
         }
 
@@ -262,6 +279,11 @@ impl AppState {
             disconnect_count: 0,
             tunnel_totals: TunnelTrafficTotals::default(),
             health_notice: String::new(),
+            keymap: KeymapRegistry::default(),
+            chrome,
+            ui_zoom,
+            sftp_panel,
+            open_menu_index: None,
         };
         if state
             .layout_restore
@@ -305,8 +327,14 @@ impl AppState {
 
     fn apply_dock_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let main_column = self.main_column_layout(cx);
-        let layout =
-            dock_shell::workspace_shell(&self.sidebar, &self.tunnel_panel, main_column, cx);
+        let layout = dock_shell::workspace_shell(
+            &self.chrome,
+            &self.sidebar,
+            &self.tunnel_panel,
+            &self.sftp_panel,
+            main_column,
+            cx,
+        );
         self.dock
             .update(cx, |dock, cx| dock.set_center(layout, window, cx));
     }
@@ -412,6 +440,8 @@ impl AppState {
                 self.active_profile = Some(profile_id);
                 self.tunnel_panel
                     .update(cx, |p, _| p.set_profile(profile_id));
+                self.sftp_panel
+                    .update(cx, |p, cx| p.set_connected(true, cx));
                 self.status = format!("Connected {profile_id}");
                 cx.notify();
             }
@@ -438,6 +468,8 @@ impl AppState {
             UiSessionEvent::Disconnected { profile_id } => {
                 self.disconnect_count = self.disconnect_count.saturating_add(1);
                 self.connection_flow.dock.connections.remove(&profile_id);
+                self.sftp_panel
+                    .update(cx, |p, cx| p.set_connected(false, cx));
                 self.note_health_event(format!("Disconnected {profile_id}"));
                 cx.notify();
             }
@@ -811,6 +843,8 @@ impl AppState {
         let _ = LayoutRestoreController::persist(
             &self.profile_service.profiles,
             &self.connection_flow.dock,
+            &self.chrome,
+            &self.ui_zoom,
         );
     }
 
@@ -1023,6 +1057,188 @@ impl AppState {
         }
     }
 
+    fn dispatch_keymap_action(
+        &mut self,
+        action: KeymapAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            KeymapAction::CommandPalette => {
+                self.command_palette.toggle();
+            }
+            KeymapAction::SplitHorizontal => self.split_dock(SplitAxis::Horizontal, window, cx),
+            KeymapAction::SplitVertical => self.split_dock(SplitAxis::Vertical, window, cx),
+            KeymapAction::ToggleSyncInput => {
+                let _ = self
+                    .sync_input
+                    .lock()
+                    .map(|mut s| s.toggle_sync_for_focused());
+                self.refresh_sync_indicators(cx);
+            }
+            KeymapAction::DisableSyncInput => {
+                if self
+                    .sync_input
+                    .lock()
+                    .map(|mut s| s.disable_sync_for_focused())
+                    .unwrap_or(false)
+                {
+                    self.refresh_sync_indicators(cx);
+                }
+            }
+            KeymapAction::ToggleSidebar => {
+                self.chrome.sidebar_visible = !self.chrome.sidebar_visible;
+                self.apply_dock_layout(window, cx);
+            }
+            KeymapAction::LockScreen => {
+                self.handle_palette_action(PaletteAction::LockScreen, window, cx);
+                return;
+            }
+            KeymapAction::ZoomIn => self.ui_zoom.zoom_in(),
+            KeymapAction::ZoomOut => self.ui_zoom.zoom_out(),
+            KeymapAction::ZoomReset => self.ui_zoom.reset(),
+            KeymapAction::ImportSshConfig => {
+                self.handle_palette_action(PaletteAction::ImportSshConfig, window, cx);
+                return;
+            }
+            KeymapAction::OpenDiagnostics => {
+                self.handle_palette_action(PaletteAction::ExportDiagnosticsBundle, window, cx);
+                return;
+            }
+            KeymapAction::OpenLogs => {
+                self.handle_palette_action(PaletteAction::OpenLogsFolder, window, cx);
+                return;
+            }
+            KeymapAction::NewSshSession => {
+                self.show_profile_form(ProfileFormMode::Create, window, cx);
+            }
+            KeymapAction::NewLocalShell => {
+                self.show_transport_form(
+                    TransportFormMode::Create(TransportFormKind::LocalShell),
+                    window,
+                    cx,
+                );
+            }
+        }
+        self.persist_workspace();
+        cx.notify();
+    }
+
+    fn handle_menu_action(
+        &mut self,
+        action: MenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu_index = None;
+        match action {
+            MenuAction::CommandPalette => {
+                self.dispatch_keymap_action(KeymapAction::CommandPalette, window, cx)
+            }
+            MenuAction::NewSshProfile => {
+                self.dispatch_keymap_action(KeymapAction::NewSshSession, window, cx)
+            }
+            MenuAction::NewLocalShell => {
+                self.dispatch_keymap_action(KeymapAction::NewLocalShell, window, cx)
+            }
+            MenuAction::ImportSshConfig => {
+                self.dispatch_keymap_action(KeymapAction::ImportSshConfig, window, cx)
+            }
+            MenuAction::SplitHorizontal => {
+                self.dispatch_keymap_action(KeymapAction::SplitHorizontal, window, cx)
+            }
+            MenuAction::SplitVertical => {
+                self.dispatch_keymap_action(KeymapAction::SplitVertical, window, cx)
+            }
+            MenuAction::ToggleSidebar => {
+                self.dispatch_keymap_action(KeymapAction::ToggleSidebar, window, cx)
+            }
+            MenuAction::ToggleSyncInput => {
+                self.dispatch_keymap_action(KeymapAction::ToggleSyncInput, window, cx)
+            }
+            MenuAction::LockScreen => {
+                self.dispatch_keymap_action(KeymapAction::LockScreen, window, cx)
+            }
+            MenuAction::OpenLogs => self.dispatch_keymap_action(KeymapAction::OpenLogs, window, cx),
+            MenuAction::ExportDiagnostics => {
+                self.dispatch_keymap_action(KeymapAction::OpenDiagnostics, window, cx)
+            }
+            MenuAction::ShowRuntimeHealth => {
+                self.handle_palette_action(PaletteAction::ShowRuntimeHealth, window, cx);
+            }
+            MenuAction::ZoomIn => self.dispatch_keymap_action(KeymapAction::ZoomIn, window, cx),
+            MenuAction::ZoomOut => self.dispatch_keymap_action(KeymapAction::ZoomOut, window, cx),
+            MenuAction::ZoomReset => {
+                self.dispatch_keymap_action(KeymapAction::ZoomReset, window, cx)
+            }
+        }
+    }
+
+    fn handle_toolbar_action(
+        &mut self,
+        action: ToolbarAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            ToolbarAction::NewSsh => {
+                self.dispatch_keymap_action(KeymapAction::NewSshSession, window, cx)
+            }
+            ToolbarAction::NewLocalShell => {
+                self.dispatch_keymap_action(KeymapAction::NewLocalShell, window, cx)
+            }
+            ToolbarAction::ImportSshConfig => {
+                self.dispatch_keymap_action(KeymapAction::ImportSshConfig, window, cx)
+            }
+            ToolbarAction::SplitHorizontal => {
+                self.dispatch_keymap_action(KeymapAction::SplitHorizontal, window, cx)
+            }
+            ToolbarAction::SplitVertical => {
+                self.dispatch_keymap_action(KeymapAction::SplitVertical, window, cx)
+            }
+            ToolbarAction::ToggleSyncInput => {
+                self.dispatch_keymap_action(KeymapAction::ToggleSyncInput, window, cx)
+            }
+            ToolbarAction::ToggleSidebar => {
+                self.dispatch_keymap_action(KeymapAction::ToggleSidebar, window, cx)
+            }
+            ToolbarAction::CommandPalette => {
+                self.dispatch_keymap_action(KeymapAction::CommandPalette, window, cx)
+            }
+            ToolbarAction::LockScreen => {
+                self.dispatch_keymap_action(KeymapAction::LockScreen, window, cx)
+            }
+            ToolbarAction::ShowRuntimeHealth => {
+                self.handle_palette_action(PaletteAction::ShowRuntimeHealth, window, cx);
+            }
+            ToolbarAction::OpenLogs => {
+                self.dispatch_keymap_action(KeymapAction::OpenLogs, window, cx)
+            }
+            ToolbarAction::ExportDiagnostics => {
+                self.dispatch_keymap_action(KeymapAction::OpenDiagnostics, window, cx)
+            }
+        }
+    }
+
+    fn select_activity_view(
+        &mut self,
+        view: ActivityRailView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.chrome.select_rail_view(view);
+        self.apply_dock_layout(window, cx);
+        self.persist_workspace();
+        cx.notify();
+    }
+
+    fn sync_active_for_toolbar(&self) -> bool {
+        self.sync_input
+            .lock()
+            .map(|s| s.indicator_for_focused().active)
+            .unwrap_or(false)
+    }
+
     fn handle_global_keystroke(
         &mut self,
         keystroke: &Keystroke,
@@ -1054,16 +1270,26 @@ impl AppState {
             return;
         }
 
-        let palette_hotkey = keystroke.modifiers.shift
-            && keystroke.key.eq_ignore_ascii_case("p")
-            && (keystroke.modifiers.control || keystroke.modifiers.platform);
-        if palette_hotkey {
-            self.command_palette.toggle();
-            cx.notify();
+        let mods = GpuiModifiers {
+            control: keystroke.modifiers.control,
+            alt: keystroke.modifiers.alt,
+            shift: keystroke.modifiers.shift,
+            platform: keystroke.modifiers.platform,
+        };
+
+        if !self.command_palette.open {
+            if let Some(action) = self.keymap.resolve_global(&keystroke.key, &mods) {
+                self.dispatch_keymap_action(action, window, cx);
+                return;
+            }
             return;
         }
 
-        if !self.command_palette.open {
+        let palette_hotkey =
+            self.keymap.resolve_global(&keystroke.key, &mods) == Some(KeymapAction::CommandPalette);
+        if palette_hotkey && self.command_palette.open {
+            self.command_palette.open = false;
+            cx.notify();
             return;
         }
 
@@ -1326,6 +1552,9 @@ impl Render for AppState {
             .then(|| self.modals.render_paste(cx))
             .flatten();
         let theme = cx.theme();
+        let sync_on = self.sync_active_for_toolbar();
+        let tunnel_count = self.tunnel_totals.active_tunnels;
+        let zoom_pct = (self.ui_zoom.scale * 100.0).round() as i32;
         let status_bar = div()
             .id("status-bar")
             .flex_shrink_0()
@@ -1334,108 +1563,111 @@ impl Render for AppState {
             .px_2()
             .flex()
             .items_center()
-            .gap_2()
+            .justify_between()
             .bg(theme.secondary)
             .text_color(theme.secondary_foreground)
             .text_size(px(12.))
-            .child(self.status.clone())
             .child(
                 div()
-                    .id("health-summary")
-                    .child(health_snapshot.status_bar_summary()),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.status.clone())
+                    .child(format!("Zoom {zoom_pct}%")),
             )
             .child(
                 div()
-                    .id("open-logs")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.handle_palette_action(PaletteAction::OpenLogsFolder, window, cx);
-                    }))
-                    .child("Logs"),
-            )
-            .child(
-                div()
-                    .id("export-diagnostics")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.handle_palette_action(
-                            PaletteAction::ExportDiagnosticsBundle,
-                            window,
-                            cx,
-                        );
-                    }))
-                    .child("Diag ZIP"),
-            )
-            .child(
-                div()
-                    .id("runtime-health")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.handle_palette_action(PaletteAction::ShowRuntimeHealth, window, cx);
-                    }))
-                    .child("Health"),
-            )
-            .child(
-                div()
-                    .id("split-h")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.split_dock(SplitAxis::Horizontal, window, cx);
-                    }))
-                    .child("Split H"),
-            )
-            .child(
-                div()
-                    .id("split-v")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.split_dock(SplitAxis::Vertical, window, cx);
-                    }))
-                    .child("Split V"),
-            )
-            .child(
-                div()
-                    .id("sync-off")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this
-                            .sync_input
-                            .lock()
-                            .map(|mut s| s.disable_sync_for_focused())
-                            .unwrap_or(false)
-                        {
-                            this.refresh_sync_indicators(cx);
-                        }
-                        cx.notify();
-                    }))
-                    .child("Sync Off"),
-            )
-            .child(
-                div()
-                    .id("cmd-palette")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.command_palette.toggle();
-                        cx.notify();
-                    }))
-                    .child("Cmd+Palette"),
-            )
-            .child(
-                div()
-                    .id("lock-screen")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.lock_ui.update(cx, |ui, _| {
-                            ui.keyring_only = this.vault_gate.keyring_only();
-                        });
-                        this.lock_screen.lock_manual(this.vault.as_ref());
-                        if this.vault_gate.keyring_only() {
-                            this.status = "已锁定（仅 Keyring 模式 — 无本地加密保险库）".into();
-                        }
-                        cx.notify();
-                    }))
-                    .child("Lock"),
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("health-summary")
+                            .child(health_snapshot.status_bar_summary()),
+                    )
+                    .child(format!("Tunnels: {tunnel_count}"))
+                    .child(if sync_on { "Sync: on" } else { "Sync: off" })
+                    .child(
+                        div()
+                            .id("open-logs")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.handle_palette_action(
+                                    PaletteAction::OpenLogsFolder,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child("Logs"),
+                    )
+                    .child(
+                        div()
+                            .id("export-diagnostics")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.handle_palette_action(
+                                    PaletteAction::ExportDiagnosticsBundle,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child("Diag ZIP"),
+                    )
+                    .child(
+                        div()
+                            .id("runtime-health")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.handle_palette_action(
+                                    PaletteAction::ShowRuntimeHealth,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child("Health"),
+                    )
+                    .child(
+                        div()
+                            .id("lock-screen")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.dispatch_keymap_action(KeymapAction::LockScreen, window, cx);
+                            }))
+                            .child("Lock"),
+                    ),
             );
+        let show_in_window_menu = !cfg!(target_os = "macos");
+        let menu_bar = show_in_window_menu.then(|| {
+            InWindowMenuBar::render(
+                self.open_menu_index,
+                &self.keymap,
+                cx,
+                |this, idx, _, cx| {
+                    this.open_menu_index = if this.open_menu_index == Some(idx) {
+                        None
+                    } else {
+                        Some(idx)
+                    };
+                    cx.notify();
+                },
+            )
+        });
+        let menu_dropdown = show_in_window_menu
+            .then(|| self.open_menu_index)
+            .flatten()
+            .map(|idx| {
+                InWindowMenuBar::render_dropdown(
+                    idx,
+                    &self.keymap,
+                    cx,
+                    |this, action, window, cx| {
+                        this.handle_menu_action(action, window, cx);
+                    },
+                )
+            });
+        let toolbar = MainToolbar::render(&self.keymap, sync_on, cx, |this, action, window, cx| {
+            this.handle_toolbar_action(action, window, cx);
+        });
         div()
             .size_full()
             .relative()
@@ -1451,15 +1683,26 @@ impl Render for AppState {
                     .flex()
                     .flex_col()
                     .size_full()
+                    .when_some(menu_bar, |col, bar| col.child(bar))
+                    .child(toolbar)
                     .child(
                         div()
                             .flex_1()
                             .min_h(px(0.))
                             .w_full()
-                            .child(self.dock.clone()),
+                            .flex()
+                            .child(ActivityRail::render(
+                                self.chrome.active_view,
+                                cx,
+                                |this, view, window, cx| {
+                                    this.select_activity_view(view, window, cx);
+                                },
+                            ))
+                            .child(div().flex_1().min_w(px(0.)).child(self.dock.clone())),
                     )
                     .child(status_bar),
             )
+            .when_some(menu_dropdown, |el, menu| el.child(menu))
             .when_some(host_modal, |el, m| el.child(m))
             .when_some(paste_modal, |el, m| el.child(m))
             .when_some(

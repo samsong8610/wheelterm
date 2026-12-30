@@ -124,7 +124,7 @@ impl Render for WelcomePanel {
                         cx,
                         "welcome-cmd-palette",
                         WelcomeAction::OpenCommandPalette,
-                        "Command palette (Ctrl+Shift+P)",
+                        "Command palette (Ctrl+P, Ctrl+Shift+P)",
                     )),
             )
     }

@@ -1,7 +1,9 @@
 //! Headless layout constants and ratios for the main GPUI shell.
 
-/// Default width of the left rail (Sessions / Tunnels tabs).
-pub const SIDE_RAIL_WIDTH_PX: f32 = 280.0;
+use super::shell_chrome::{ACTIVITY_RAIL_WIDTH_PX, SIDEBAR_DEFAULT_WIDTH_PX};
+
+/// Total default width of activity rail + sidebar column.
+pub const SIDE_RAIL_WIDTH_PX: f32 = ACTIVITY_RAIL_WIDTH_PX + SIDEBAR_DEFAULT_WIDTH_PX;
 
 /// Fixed height reserved for the bottom status bar.
 pub const STATUS_BAR_HEIGHT_PX: f32 = 28.0;
@@ -32,7 +34,10 @@ mod tests {
     }
 
     #[test]
-    fn side_rail_width_is_within_design_range() {
-        assert!((260.0..=300.0).contains(&SIDE_RAIL_WIDTH_PX));
+    fn side_rail_width_matches_activity_plus_sidebar_default() {
+        assert_eq!(
+            SIDE_RAIL_WIDTH_PX,
+            ACTIVITY_RAIL_WIDTH_PX + SIDEBAR_DEFAULT_WIDTH_PX
+        );
     }
 }

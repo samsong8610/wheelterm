@@ -7,17 +7,20 @@ mod command_sender;
 mod connection_flow;
 mod dock_state;
 mod host_key_confirm;
+mod keymap_registry;
 mod layout_restore;
 mod lock_screen;
 mod paste_confirm;
 mod profile_editor;
 mod session_tree;
 mod sftp_panel;
+mod shell_chrome;
 mod shell_layout;
 mod ssh_config_import;
 mod sync_input;
 mod tab_render_policy;
 mod terminal_interaction;
+mod theme_tokens;
 mod transport_connect;
 mod transport_profiles;
 mod tunnel_panel;
@@ -32,6 +35,10 @@ pub use dock_state::{DockNode, DockSessionRegistry, SplitAxis, TabId, TerminalTa
 pub use host_key_confirm::{
     ApprovedFingerprintVerifier, HostKeyAction, HostKeyConfirmController, HostKeyModal,
 };
+pub use keymap_registry::{
+    palette_action_for, GpuiModifiers, KeyChord, KeymapAction, KeymapPresetId, KeymapRegistry,
+    KeymapScope, PtyKeyDisposition,
+};
 pub use layout_restore::{
     LayoutRestoreController, PersistedWorkspace, ReconnectPolicy, WORKSPACE_SCHEMA_VERSION,
 };
@@ -42,6 +49,12 @@ pub use profile_editor::{
 };
 pub use session_tree::{SessionTreeModel, SessionTreeNode};
 pub use sftp_panel::{SftpPanelModel, TransferDirection, TransferTask, TransferTaskState};
+pub use shell_chrome::{
+    clamp_window_size, reset_split_ratio, ActivityRailView, ChromeLayoutState, UiZoomState,
+    ACTIVITY_RAIL_WIDTH_PX, DEFAULT_SPLIT_RATIO, MENU_BAR_HEIGHT_PX, PANE_MIN_HEIGHT_PX,
+    PANE_MIN_WIDTH_PX, SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_MAX_WIDTH_PX, SIDEBAR_MIN_WIDTH_PX,
+    SPLIT_HANDLE_HIT_PX, TOOLBAR_BUTTON_PX, TOOLBAR_HEIGHT_PX, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP,
+};
 pub use shell_layout::{
     main_area_fraction, MIN_MAIN_AREA_FRACTION, SIDE_RAIL_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
 };
@@ -49,6 +62,7 @@ pub use ssh_config_import::SshConfigImportModel;
 pub use sync_input::{SyncGroupId, SyncIndicator, SyncInputRegistry};
 pub use tab_render_policy::{TabRenderCoordinator, TabRenderMode};
 pub use terminal_interaction::{SearchMode, TerminalInteractionState};
+pub use theme_tokens::{AnsiPalette, Rgb01, ThemeLoader, UiShellTokens, WheelTermTheme};
 pub use transport_connect::{connect_and_open_terminal, registry_with_transports};
 pub use transport_profiles::{
     local_shell_draft_from_profile, serial_draft_from_profile, LocalShellProfileDraft,
