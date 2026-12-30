@@ -574,7 +574,7 @@ function Send-WindowPaletteHotkey {
     $fx = [int]($client.Width * 0.50)
     $fy = [int]($client.Height * 0.42)
     Write-Host "       [palette-hotkey] focus click client=($fx,$fy) $(Get-WindowGeometryLogLine -WindowHandle $WindowHandle)"
-    Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $fx -ClientY $fy -Label 'palette-focus'
+    $null = Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $fx -ClientY $fy -Label 'palette-focus'
     Start-Sleep -Milliseconds 200
     [Win32WindowHelper]::PrepareWindowForSyntheticInput($WindowHandle)
     Start-Sleep -Milliseconds 100

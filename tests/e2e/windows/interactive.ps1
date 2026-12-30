@@ -94,15 +94,18 @@ function Invoke-WheelTermInteractiveJourneys {
         else {
             Focus-WheelTermWindow -WindowHandle $WindowHandle -ProcessId $Process.Id
             Start-Sleep -Milliseconds 300
-            $hotkeyResult = Send-WindowPaletteHotkey -WindowHandle $WindowHandle -WelcomeSha256ForProbe $welcomeHashFor07
-            if ($hotkeyResult -is [hashtable]) {
-                $hotkeyWorked = [bool]$hotkeyResult['Delivered']
-                $openedVia = [string]$hotkeyResult['Method']
-            }
-            else {
+            $hotkeyResult = @(
+                Send-WindowPaletteHotkey -WindowHandle $WindowHandle -WelcomeSha256ForProbe $welcomeHashFor07 |
+                    Where-Object { $_ -is [hashtable] }
+            ) | Select-Object -First 1
+            if ($null -eq $hotkeyResult) {
                 $hotkeyWorked = $false
                 $openedVia = $null
-                Write-Host "       [E2E-07] unexpected hotkey result type: $($hotkeyResult.GetType().FullName)"
+                Write-Host '       [E2E-07] Send-WindowPaletteHotkey did not return a hashtable'
+            }
+            else {
+                $hotkeyWorked = [bool]$hotkeyResult['Delivered']
+                $openedVia = [string]$hotkeyResult['Method']
             }
 
             if (-not $hotkeyWorked) {
