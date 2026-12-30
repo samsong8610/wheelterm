@@ -225,8 +225,9 @@ impl Render for TunnelDockPanel {
                                     .id(format!("close-tunnel-{idx}"))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pending =
-                                            Some(TunnelPanelAction::Close(rule_for_delete));
+                                        this.pending = Some(TunnelPanelAction::Close(
+                                            rule_for_delete.clone(),
+                                        ));
                                         cx.notify();
                                     }))
                                     .child("Delete"),
