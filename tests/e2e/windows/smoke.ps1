@@ -213,10 +213,16 @@ public static class Win32WindowHelper {
     [DllImport("user32.dll")]
     public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")]
+    public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")]
     public static extern int GetSystemMetrics(int nIndex);
 
     public const int SM_CXSCREEN = 0;
     public const int SM_CYSCREEN = 1;
+    public const byte VK_LCONTROL = 0xA2;
+    public const byte VK_LSHIFT = 0xA0;
+    public const byte VK_P = 0x50;
+    public const byte VK_ESCAPE = 0x1B;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct INPUT {
@@ -501,8 +507,52 @@ function Send-WindowKeyChord {
     }
 
     if ($inputs.Count -gt 0) {
-        [void][Win32WindowHelper]::SendInput([uint32]$inputs.Count, $inputs.ToArray(), [System.Runtime.InteropServices.Marshal]::SizeOf([type][Win32WindowHelper+INPUT]))
+        $n = [Win32WindowHelper]::SendInput([uint32]$inputs.Count, $inputs.ToArray(), [System.Runtime.InteropServices.Marshal]::SizeOf([type][Win32WindowHelper+INPUT]))
+        Write-Host "       [keychord $Chord] SendInput events=$n"
     }
+}
+
+function Send-WindowPaletteHotkey {
+    param([IntPtr]$WindowHandle)
+    Initialize-Win32WindowHelpers
+    if ($WindowHandle -eq [IntPtr]::Zero) { return }
+
+    $client = [Win32WindowHelper]::GetClientSize($WindowHandle)
+    $fx = [int]($client.Width * 0.50)
+    $fy = [int]($client.Height * 0.42)
+    Write-Host "       [palette-hotkey] focus click client=($fx,$fy) $(Get-WindowGeometryLogLine -WindowHandle $WindowHandle)"
+    Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $fx -ClientY $fy -Label 'palette-focus'
+    Start-Sleep -Milliseconds 200
+    [void][Win32WindowHelper]::SetForegroundWindow($WindowHandle)
+    Start-Sleep -Milliseconds 100
+
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.SendKeys]::SendWait('^+p')
+    Write-Host '       [palette-hotkey] SendKeys::SendWait(^+p)'
+
+    Start-Sleep -Milliseconds 80
+    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LCONTROL, 0, 0, [UIntPtr]::Zero)
+    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LSHIFT, 0, 0, [UIntPtr]::Zero)
+    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_P, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 40
+    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_P, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LSHIFT, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_LCONTROL, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+    Write-Host '       [palette-hotkey] keybd_event LCtrl+LShift+P'
+
+    Send-WindowKeyChord -WindowHandle $WindowHandle -Chord 'Ctrl+Shift+P'
+}
+
+function Send-WindowEscapeKey {
+    param([IntPtr]$WindowHandle)
+    Initialize-Win32WindowHelpers
+    [void][Win32WindowHelper]::SetForegroundWindow($WindowHandle)
+    Start-Sleep -Milliseconds 80
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_ESCAPE, 0, 0, [UIntPtr]::Zero)
+    [Win32WindowHelper]::keybd_event([Win32WindowHelper]::VK_ESCAPE, 0, [Win32WindowHelper]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+    Send-WindowKeyChord -WindowHandle $WindowHandle -Chord 'Escape'
 }
 
 function Get-GuiStartParams {
@@ -725,7 +775,6 @@ try {
     $e2e05aOk = $wait.Ok -and $alive5 -and ($crashCount -eq 0) -and $vaultAbsent -and ($wait.Title -like '*WheelTerm*')
     $e2e05aDetail = if (-not $wait.Ok) { $wait.Detail } elseif (-not $alive5) { 'process did not stay alive 5s' } elseif ($crashCount -gt 0) { "crashes=$crashCount" } elseif (-not $vaultAbsent) { 'secrets.vault.json present on fresh sandbox' } else { $wait.Detail }
 
-    $firstRunShot = Join-Path $artifactsFull 'wheelterm-windows-first-run.png'
     try {
         Save-WindowScreenshot -WindowHandle $interactiveHwnd -OutputPath $firstRunShot
     }

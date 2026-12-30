@@ -94,7 +94,7 @@ function Invoke-WheelTermInteractiveJourneys {
         else {
             Focus-WheelTermWindow -WindowHandle $WindowHandle -ProcessId $Process.Id
             Start-Sleep -Milliseconds 300
-            Send-WindowKeyChord -WindowHandle $WindowHandle -Chord 'Ctrl+Shift+P'
+            Send-WindowPaletteHotkey -WindowHandle $WindowHandle
             Start-Sleep -Seconds 1
             Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $paletteShot
             $paletteHash = Get-FileSha256Hex -Path $paletteShot
@@ -102,7 +102,7 @@ function Invoke-WheelTermInteractiveJourneys {
             Write-Host "       E2E-07 palette SHA-256: $paletteHash"
 
             $visualChanged = ($null -ne $paletteHash) -and ($paletteHash -ne $welcomeHashFor07)
-            Send-WindowKeyChord -WindowHandle $WindowHandle -Chord 'Escape'
+            Send-WindowEscapeKey -WindowHandle $WindowHandle
             Start-Sleep -Milliseconds 500
             $Process.Refresh()
             $crashCount = @(Get-ChildItem -LiteralPath $crashDir -File -ErrorAction SilentlyContinue).Count
