@@ -611,6 +611,7 @@ function Send-WindowPaletteHotkey {
     $tryMethods.Add({ Send-WindowKeyChord -WindowHandle $WindowHandle -Chord 'Ctrl+Shift+P' })
 
     $methodNames = @('SendKeys', 'keybd_event', 'SendInput-scan', 'SendInput-vk')
+    $result = @{ Delivered = $false; Method = $null }
     $idx = 0
     foreach ($m in $tryMethods) {
         [Win32WindowHelper]::PrepareWindowForSyntheticInput($WindowHandle)
@@ -621,8 +622,8 @@ function Send-WindowPaletteHotkey {
             $probe = Get-FileSha256Hex -Path $probePath
             Write-Host "       [palette-hotkey] probe after $($methodNames[$idx]) sha=$probe"
             if ($probe -and ($probe -ne $WelcomeSha256ForProbe)) {
-                Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue
-                return @{ Delivered = $true; Method = "Ctrl+Shift+P via $($methodNames[$idx])" }
+                $result = @{ Delivered = $true; Method = "Ctrl+Shift+P via $($methodNames[$idx])" }
+                break
             }
         }
         $idx++
@@ -631,7 +632,7 @@ function Send-WindowPaletteHotkey {
     }
 
     Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue
-    return @{ Delivered = $false; Method = $null }
+    return $result
 }
 
 function Invoke-StatusBarCmdPaletteClick {
