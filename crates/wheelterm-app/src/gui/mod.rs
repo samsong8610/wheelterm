@@ -2,7 +2,9 @@
 
 mod activity_rail;
 mod bridge;
+mod chrome_icons;
 mod command_palette_ui;
+mod context_menu_ui;
 mod dock_shell;
 mod lock_screen_ui;
 mod menu_bar;
@@ -11,6 +13,8 @@ mod profile_form;
 mod runtime_health_ui;
 mod session_sidebar;
 mod sftp_panel;
+mod sidebar_resize;
+mod split_resize;
 mod ssh_import_modal;
 mod terminal_view;
 mod toolbar;
@@ -20,6 +24,7 @@ mod ui_theme;
 mod vault_change_password_ui;
 mod vault_setup_ui;
 mod welcome_panel;
+mod wheelterm_assets;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -28,6 +33,7 @@ use wheelterm_core::SessionLoggerMiddleware;
 use wheelterm_storage::{EncryptedVaultSecretStore, VaultConfig};
 
 use bridge::{SessionBridge, UiSessionEvent};
+use context_menu_ui::{render_context_menu, OpenContextMenu};
 use gpui_kit::component::dock::{panel_handle, DockArea, DockLayout, DockSkin, PanelEvent};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
@@ -38,7 +44,10 @@ use gpui_kit::{
 use lock_screen_ui::LockScreenUi;
 use modals::ModalLayer;
 use profile_form::{ProfileFormMode, ProfileFormPanel};
-use session_sidebar::{SessionSidebar, SidebarAction};
+use session_sidebar::{SessionSidebar, SidebarAction, SidebarContextRequest};
+use sidebar_resize::{sidebar_resize_handle, SidebarDragPayload};
+use split_resize::{split_resize_handle, SplitDragPayload};
+use terminal_view::TerminalContextRequest;
 use transport_forms::{TransportFormKind, TransportFormMode, TransportProfileFormPanel};
 use tunnel_dock::{TunnelDockPanel, TunnelPanelAction};
 use uuid::Uuid;
@@ -46,7 +55,7 @@ use vault_change_password_ui::VaultChangePasswordUi;
 use vault_setup_ui::VaultSetupUi;
 use welcome_panel::{WelcomeAction, WelcomePanel};
 use wheelterm_core::{Profile, ProfileId, TransportConfig};
-use wheelterm_storage::{KeyringSecretStore, SqliteProfileStore};
+use wheelterm_storage::{KeyringSecretStore, ProfileStore, SqliteProfileStore};
 use wheelterm_terminal::TerminalEngine;
 
 use crate::logging::set_global_log_level;
@@ -55,15 +64,18 @@ use crate::operability::{
     TunnelTrafficTotals,
 };
 use crate::vm::{
-    change_vault_password_validated, clamp_window_size, connect_and_open_terminal,
-    create_vault_with_validated_password, local_shell_draft_from_profile, registry_with_transports,
-    serial_draft_from_profile, ActivityRailView, ChromeLayoutState, CommandPalette,
-    ConnectionFlowController, GpuiModifiers, HostKeyConfirmController, HostKeyModal, KeymapAction,
-    KeymapRegistry, LayoutRestoreController, LocalVaultChoice, LockScreenConfig,
+    apply_split_ratio, change_vault_password_validated, clamp_window_size,
+    connect_and_open_terminal, create_vault_with_validated_password, items_for_surface,
+    layout_split_handles, local_shell_draft_from_profile, registry_with_transports,
+    reset_split_at_path, serial_draft_from_profile, sidebar_width_after_drag, split_at_path,
+    split_ratio_after_drag, status_bar_left_text, truncate_status_end, ActivityRailView,
+    ChromeLayoutState, CommandPalette, ConnectionFlowController, ContextMenuActionId,
+    ContextMenuSurface, GpuiModifiers, GroupExpansionState, HostKeyConfirmController, HostKeyModal,
+    KeymapAction, KeymapRegistry, LayoutRestoreController, LocalVaultChoice, LockScreenConfig,
     LockScreenController, LockUnlockOutcome, PaletteAction, ProfileEditorService, ReconnectPolicy,
-    SessionIntent, SessionPlan, SessionTreeModel, SplitAxis, SshAuthMethod, SshProfileDraft,
-    SyncInputRegistry, TabId, TabRenderCoordinator, UiZoomState, VaultGateState,
-    VaultOperationError, STATUS_BAR_HEIGHT_PX,
+    SessionIntent, SessionPlan, SessionTreeModel, SplitAxis, SshAuthMethod, SshConfigImportModel,
+    SshProfileDraft, SyncInputRegistry, TabId, TabRenderCoordinator, TunnelPanelModel, UiZoomState,
+    VaultGateState, VaultOperationError, ACTIVITY_RAIL_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
 };
 use activity_rail::ActivityRail;
 use menu_bar::{InWindowMenuBar, MenuAction};
@@ -76,7 +88,7 @@ pub fn run(paths: &wheelterm_core::WheeltermPaths) -> anyhow::Result<()> {
     tracing::info!("entering gui::run");
     let paths = paths.clone();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(wheelterm_assets::WheeltermAssets::for_app())
         .run(move |cx: &mut App| {
             tracing::info!("gpui application launched, calling gpui_kit::init");
             gpui_kit::init(cx);
@@ -162,6 +174,9 @@ pub struct AppState {
     ui_zoom: UiZoomState,
     sftp_panel: Entity<SftpPanel>,
     open_menu_index: Option<usize>,
+    context_menu: Option<OpenContextMenu>,
+    sidebar_drag: Option<SidebarDragPayload>,
+    split_drag: Option<SplitDragPayload>,
 }
 
 impl AppState {
@@ -284,6 +299,9 @@ impl AppState {
             ui_zoom,
             sftp_panel,
             open_menu_index: None,
+            context_menu: None,
+            sidebar_drag: None,
+            split_drag: None,
         };
         if state
             .layout_restore
@@ -298,18 +316,27 @@ impl AppState {
     }
 
     fn main_column_layout(&self, cx: &App) -> DockLayout {
-        let mut right = DockLayout::tabs().active_index(self.main_dock_active_index());
-        right = right.panel_view(panel_handle(self.welcome.clone()), cx);
+        let span = 900.0_f32;
+        let mut base = dock_shell::main_column_from_layout(
+            &self.connection_flow.dock,
+            &self.terminals,
+            &self.welcome,
+            span,
+            cx,
+        );
         if let Some(form) = &self.profile_form {
-            right = right.panel_view(panel_handle(form.clone()), cx);
+            base = DockLayout::tabs()
+                .active_index(1)
+                .panel_view(panel_handle(self.welcome.clone()), cx)
+                .panel_view(panel_handle(form.clone()), cx);
         }
         if let Some(form) = &self.transport_form {
-            right = right.panel_view(panel_handle(form.clone()), cx);
+            base = DockLayout::tabs()
+                .active_index(1)
+                .panel_view(panel_handle(self.welcome.clone()), cx)
+                .panel_view(panel_handle(form.clone()), cx);
         }
-        for term in self.terminals.values() {
-            right = right.panel_view(panel_handle(term.clone()), cx);
-        }
-        right
+        base
     }
 
     fn main_dock_active_index(&self) -> usize {
@@ -479,10 +506,431 @@ impl AppState {
         }
     }
 
+    fn duplicate_profile(&mut self, id: ProfileId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut profile) = self.profiles.get(&id).cloned() else {
+            return;
+        };
+        profile.id = Uuid::new_v4();
+        profile.name = format!("{} copy", profile.name);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        if let Err(err) =
+            rt.block_on(async { self.profile_service.profiles.save_profile(&profile).await })
+        {
+            self.status = format!("Duplicate failed: {err}");
+        } else {
+            self.status = format!("Duplicated profile {}", profile.name);
+            self.reload_profiles(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn present_context_menu(
+        &mut self,
+        surface: ContextMenuSurface,
+        origin: (f32, f32),
+        group_state: Option<GroupExpansionState>,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = Some(OpenContextMenu {
+            origin_px: origin,
+            items: items_for_surface(
+                surface,
+                &self.keymap,
+                cfg!(target_os = "macos"),
+                group_state,
+            ),
+            surface,
+        });
+        cx.notify();
+    }
+
+    fn open_session_context_menu(
+        &mut self,
+        request: SidebarContextRequest,
+        cx: &mut Context<Self>,
+    ) {
+        match request {
+            SidebarContextRequest::Profile(profile_id, origin) => {
+                self.present_context_menu(
+                    ContextMenuSurface::SessionProfile { profile_id },
+                    origin,
+                    None,
+                    cx,
+                );
+                return;
+            }
+            SidebarContextRequest::Group(group_id, origin) => {
+                let collapsed = self
+                    .sidebar
+                    .update(cx, |s, _| s.filter_mut().is_collapsed(group_id));
+                let group_state = if collapsed {
+                    GroupExpansionState::Collapsed
+                } else {
+                    GroupExpansionState::Expanded
+                };
+                self.present_context_menu(
+                    ContextMenuSurface::SessionGroup { group_id },
+                    origin,
+                    Some(group_state),
+                    cx,
+                );
+                return;
+            }
+            SidebarContextRequest::Blank(origin) => {
+                self.present_context_menu(ContextMenuSurface::SessionBlank, origin, None, cx);
+            }
+        }
+    }
+
+    fn close_tab_id(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(closed) = self.connection_flow.on_tab_closed(tab_id) else {
+            return;
+        };
+        self.sync_input
+            .lock()
+            .ok()
+            .map(|mut s| s.remove_tab(tab_id));
+        self.tab_slots.remove(&tab_id);
+        self.terminals.remove(&closed.slot);
+        self.apply_dock_layout(window, cx);
+        self.persist_workspace();
+        self.status = format!("Closed tab slot {}", closed.slot);
+        cx.notify();
+    }
+
+    fn close_other_tabs(&mut self, keep: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let others: Vec<TabId> = self
+            .connection_flow
+            .dock
+            .tabs
+            .keys()
+            .copied()
+            .filter(|id| *id != keep)
+            .collect();
+        for tab_id in others {
+            self.close_tab_id(tab_id, window, cx);
+        }
+    }
+
+    fn poll_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab_ids: Vec<TabId> = self.tab_slots.keys().copied().collect();
+        for tab_id in tab_ids {
+            let Some(slot) = self.tab_slots.get(&tab_id).copied() else {
+                continue;
+            };
+            let Some(term) = self.terminals.get(&slot).cloned() else {
+                continue;
+            };
+            let (context, close, has_selection) = term.update(cx, |t, _| {
+                (
+                    t.take_context_request(),
+                    t.close_requested,
+                    t.has_selection(),
+                )
+            });
+            if let Some(ctx) = context {
+                match ctx {
+                    TerminalContextRequest::TabHeader { origin } => {
+                        self.present_context_menu(
+                            ContextMenuSurface::TabHeader { tab_id },
+                            origin,
+                            None,
+                            cx,
+                        );
+                    }
+                    TerminalContextRequest::Canvas { origin } => {
+                        let session_logging = self.session_logger.is_enabled();
+                        self.present_context_menu(
+                            ContextMenuSurface::TerminalCanvas {
+                                has_selection,
+                                session_logging,
+                            },
+                            origin,
+                            None,
+                            cx,
+                        );
+                    }
+                }
+            }
+            if close {
+                term.update(cx, |t, _| t.close_requested = false);
+                self.close_tab_id(tab_id, window, cx);
+            }
+        }
+    }
+
+    fn poll_tunnel_context(&mut self, cx: &mut Context<Self>) {
+        let Some((row_index, x, y)) = self
+            .tunnel_panel
+            .update(cx, |p, _| p.take_context_request())
+        else {
+            return;
+        };
+        let (running, has_address) = self.tunnel_panel.update(cx, |p, _| {
+            let row = p.model.rows.get(row_index);
+            (row.map(|r| r.active).unwrap_or(false), row.is_some())
+        });
+        self.present_context_menu(
+            ContextMenuSurface::TunnelRow {
+                row_index,
+                running,
+                has_address,
+            },
+            (x, y),
+            None,
+            cx,
+        );
+    }
+
+    fn handle_context_menu_action(
+        &mut self,
+        action: ContextMenuActionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let surface = self.context_menu.take().map(|m| m.surface);
+        match action {
+            ContextMenuActionId::BlankNewSsh => {
+                self.show_profile_form(ProfileFormMode::Create, window, cx);
+            }
+            ContextMenuActionId::BlankNewSerial => {
+                self.show_transport_form(
+                    TransportFormMode::Create(TransportFormKind::Serial),
+                    window,
+                    cx,
+                );
+            }
+            ContextMenuActionId::BlankNewLocalShell => {
+                self.show_transport_form(
+                    TransportFormMode::Create(TransportFormKind::LocalShell),
+                    window,
+                    cx,
+                );
+            }
+            ContextMenuActionId::BlankExpandAll => {
+                self.sidebar.update(cx, |s, _| s.filter_mut().expand_all());
+            }
+            ContextMenuActionId::BlankCollapseAll => {
+                let tree = self.sidebar.update(cx, |s, _| s.tree_snapshot());
+                self.sidebar
+                    .update(cx, |s, _| s.filter_mut().collapse_all_groups(&tree));
+            }
+            ContextMenuActionId::TabSplitRight => {
+                self.dispatch_keymap_action(KeymapAction::SplitHorizontal, window, cx);
+            }
+            ContextMenuActionId::TabSplitDown => {
+                self.dispatch_keymap_action(KeymapAction::SplitVertical, window, cx);
+            }
+            ContextMenuActionId::TabToggleSyncInput => {
+                self.dispatch_keymap_action(KeymapAction::ToggleSyncInput, window, cx);
+            }
+            ContextMenuActionId::TermFind => {
+                self.toggle_focused_terminal_search(cx);
+            }
+            ContextMenuActionId::TermStartSessionLog => {
+                self.handle_palette_action(PaletteAction::StartSessionLog, window, cx);
+            }
+            ContextMenuActionId::TermStopSessionLog => {
+                self.handle_palette_action(PaletteAction::StopSessionLog, window, cx);
+            }
+            ContextMenuActionId::SessionConnect => {
+                if let Some(ContextMenuSurface::SessionProfile { profile_id }) = surface {
+                    self.open_profile(profile_id, window, cx);
+                }
+            }
+            ContextMenuActionId::SessionEdit => {
+                if let Some(ContextMenuSurface::SessionProfile { profile_id }) = surface {
+                    if let Some(profile) = self.profiles.get(&profile_id) {
+                        match profile.transport {
+                            TransportConfig::Ssh(_) => {
+                                self.show_profile_form(
+                                    ProfileFormMode::Edit(profile_id),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            TransportConfig::Serial(_) => {
+                                self.show_transport_form(
+                                    TransportFormMode::Edit(profile_id, TransportFormKind::Serial),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            TransportConfig::LocalShell(_) => {
+                                self.show_transport_form(
+                                    TransportFormMode::Edit(
+                                        profile_id,
+                                        TransportFormKind::LocalShell,
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            ContextMenuActionId::SessionDuplicate => {
+                if let Some(ContextMenuSurface::SessionProfile { profile_id }) = surface {
+                    self.duplicate_profile(profile_id, window, cx);
+                }
+            }
+            ContextMenuActionId::SessionDelete => {
+                if let Some(ContextMenuSurface::SessionProfile { profile_id }) = surface {
+                    let rt = tokio::runtime::Runtime::new().unwrap();
+                    let _ = rt.block_on(self.profile_service.delete_profile(profile_id));
+                    self.reload_profiles(window, cx);
+                }
+            }
+            ContextMenuActionId::GroupExpand => {
+                if let Some(ContextMenuSurface::SessionGroup { group_id }) = surface {
+                    self.sidebar
+                        .update(cx, |s, _| s.filter_mut().expand_group(group_id));
+                }
+            }
+            ContextMenuActionId::GroupCollapse => {
+                if let Some(ContextMenuSurface::SessionGroup { group_id }) = surface {
+                    self.sidebar
+                        .update(cx, |s, _| s.filter_mut().collapse_group(group_id));
+                }
+            }
+            ContextMenuActionId::GroupNewSsh => {
+                if let Some(ContextMenuSurface::SessionGroup { group_id }) = surface {
+                    self.show_profile_form(ProfileFormMode::Create, window, cx);
+                    self.status = format!("Creating SSH profile in group {group_id}");
+                }
+            }
+            ContextMenuActionId::TabDuplicateSession => {
+                if let Some(ContextMenuSurface::TabHeader { tab_id }) = surface {
+                    if let Some(tab) = self.connection_flow.dock.tabs.get(&tab_id) {
+                        let pid = tab.profile_id;
+                        let title = tab.title.clone();
+                        let plan = self
+                            .connection_flow
+                            .plan(SessionIntent::OpenProfile { profile_id: pid }, &title);
+                        self.execute_plan(plan, pid, window, cx);
+                    }
+                }
+            }
+            ContextMenuActionId::TabClose => {
+                if let Some(ContextMenuSurface::TabHeader { tab_id }) = surface {
+                    self.close_tab_id(tab_id, window, cx);
+                }
+            }
+            ContextMenuActionId::TabCloseOthers => {
+                if let Some(ContextMenuSurface::TabHeader { tab_id }) = surface {
+                    self.close_other_tabs(tab_id, window, cx);
+                }
+            }
+            ContextMenuActionId::TermCopy => {
+                if let Some(slot) = self.focused_slot() {
+                    if let Some(term) = self.terminals.get(&slot) {
+                        if term.read(cx).has_selection() {
+                            self.status = "Selection captured in terminal buffer".into();
+                        }
+                    }
+                }
+            }
+            ContextMenuActionId::TermPaste => {
+                self.status = "Paste with Ctrl+V or bracketed paste into focused terminal".into();
+            }
+            ContextMenuActionId::TermClearScreen => {
+                if let Some(slot) = self.focused_slot() {
+                    self.bridge.write(slot, b"\x0c");
+                    self.status = "Sent clear screen to terminal".into();
+                }
+            }
+            ContextMenuActionId::TunnelStart => {
+                if let (Some(profile_id), Some(ContextMenuSurface::TunnelRow { row_index, .. })) =
+                    (self.active_profile, surface)
+                {
+                    let rule = self.tunnel_panel.update(cx, |p, _| {
+                        p.model.rows.get(row_index).map(|r| r.rule.clone())
+                    });
+                    if let Some(rule) = rule {
+                        self.bridge.open_tunnel(profile_id, rule);
+                        self.status = "Starting tunnel".into();
+                    }
+                }
+            }
+            ContextMenuActionId::TunnelStop => {
+                if let (Some(profile_id), Some(ContextMenuSurface::TunnelRow { row_index, .. })) =
+                    (self.active_profile, surface)
+                {
+                    let rule = self.tunnel_panel.update(cx, |p, _| {
+                        p.model.rows.get(row_index).map(|r| r.rule.clone())
+                    });
+                    if let Some(rule) = rule {
+                        self.bridge.close_tunnel(profile_id, rule);
+                        self.status = "Stopping tunnel".into();
+                    }
+                }
+            }
+            ContextMenuActionId::TunnelCopyAddress => {
+                if let Some(ContextMenuSurface::TunnelRow { row_index, .. }) = surface {
+                    let addr = self.tunnel_panel.update(cx, |p, _| {
+                        p.model
+                            .rows
+                            .get(row_index)
+                            .map(|r| TunnelPanelModel::tunnel_address(&r.rule))
+                    });
+                    if let Some(addr) = addr {
+                        self.status = format!("Tunnel address: {addr}");
+                    }
+                }
+            }
+            ContextMenuActionId::TunnelDelete => {
+                if let (Some(profile_id), Some(ContextMenuSurface::TunnelRow { row_index, .. })) =
+                    (self.active_profile, surface)
+                {
+                    let rule = self.tunnel_panel.update(cx, |p, _| {
+                        p.model.rows.get(row_index).map(|r| r.rule.clone())
+                    });
+                    if let Some(rule) = rule {
+                        self.bridge.close_tunnel(profile_id, rule);
+                        self.status = "Tunnel removed".into();
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_focused_terminal_search(&mut self, cx: &mut Context<Self>) {
+        let Some(slot) = self.focused_slot() else {
+            return;
+        };
+        if let Some(term) = self.terminals.get(&slot) {
+            term.update(cx, |panel, cx| panel.toggle_search_panel(cx));
+        }
+    }
+
     fn poll_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let context = self.sidebar.update(cx, |s, _| s.take_context_request());
+        if let Some(context) = context {
+            self.open_session_context_menu(context, cx);
+        }
         let action = self.sidebar.update(cx, |s, _| s.take_action());
         if let Some(action) = action {
             match action {
+                SidebarAction::DuplicateProfile(id) => self.duplicate_profile(id, window, cx),
+                SidebarAction::NewProfileInGroup(gid) => {
+                    self.status = format!("New SSH in group {gid} — open profile form");
+                    self.show_profile_form(ProfileFormMode::Create, window, cx);
+                }
+                SidebarAction::ExpandAllGroups => {
+                    self.sidebar.update(cx, |s, _| s.filter_mut().expand_all());
+                }
+                SidebarAction::CollapseAllGroups => {
+                    let tree = self.sidebar.update(cx, |s, _| s.tree_snapshot());
+                    self.sidebar.update(cx, |s, _| {
+                        s.filter_mut().collapse_all_groups(&tree);
+                    });
+                }
+                SidebarAction::ToggleGroup(gid) => {
+                    self.sidebar
+                        .update(cx, |s, _| s.filter_mut().toggle_group(gid));
+                }
                 SidebarAction::OpenProfile(id) => self.open_profile(id, window, cx),
                 SidebarAction::NewMultiplexedShell(id) => {
                     self.open_multiplex(id, window, cx);
@@ -631,7 +1079,8 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let sync_title = title.clone();
-        let term = cx.new(|cx| TerminalPanel::new(title, slot, self.bridge.clone(), window, cx));
+        let term =
+            cx.new(|cx| TerminalPanel::new(title, tab_id, slot, self.bridge.clone(), window, cx));
         let bridge = self.bridge.clone();
         let sync = self.sync_input.clone();
         let tab_slots = Arc::new(Mutex::new(HashMap::new()));
@@ -807,7 +1256,6 @@ impl AppState {
             }
             PaletteAction::ShowRuntimeHealth => {
                 self.health_modal_open = true;
-                self.status = self.runtime_health_snapshot().status_bar_summary();
             }
             PaletteAction::SetLogLevelError
             | PaletteAction::SetLogLevelWarn
@@ -828,11 +1276,35 @@ impl AppState {
                     self.status = format!("Failed to set log level {level}");
                 }
             }
-            PaletteAction::OpenSftp
-            | PaletteAction::ImportSshConfig
-            | PaletteAction::NewSession
-            | PaletteAction::SwitchSession => {
-                self.status = format!("Action {:?} — use sidebar or shortcuts", action);
+            PaletteAction::OpenSftp => {
+                self.chrome.active_view = ActivityRailView::Sftp;
+                self.chrome.sidebar_visible = true;
+                self.apply_dock_layout(window, cx);
+            }
+            PaletteAction::ImportSshConfig => {
+                let path = dirs::home_dir()
+                    .map(|h| h.join(".ssh").join("config"))
+                    .filter(|p| p.exists());
+                match path {
+                    Some(p) => match SshConfigImportModel::load_from_path(&p) {
+                        Ok(model) => {
+                            self.status = format!(
+                                "SSH config: {} hosts, {} warnings",
+                                model.entries.len(),
+                                model.risk_count()
+                            );
+                        }
+                        Err(err) => self.status = format!("SSH import failed: {err}"),
+                    },
+                    None => self.status = "No ~/.ssh/config found".into(),
+                }
+            }
+            PaletteAction::NewSession => {
+                self.show_profile_form(ProfileFormMode::Create, window, cx);
+            }
+            PaletteAction::SwitchSession => {
+                self.command_palette.open = true;
+                self.status = "Switch session — pick a profile from the palette list".into();
             }
         }
         self.command_palette.open = false;
@@ -1119,6 +1591,9 @@ impl AppState {
                     cx,
                 );
             }
+            KeymapAction::FindInTerminal => {
+                self.toggle_focused_terminal_search(cx);
+            }
         }
         self.persist_workspace();
         cx.notify();
@@ -1170,6 +1645,51 @@ impl AppState {
             MenuAction::ZoomOut => self.dispatch_keymap_action(KeymapAction::ZoomOut, window, cx),
             MenuAction::ZoomReset => {
                 self.dispatch_keymap_action(KeymapAction::ZoomReset, window, cx)
+            }
+            MenuAction::NewSerialProfile => {
+                self.show_transport_form(
+                    TransportFormMode::Create(TransportFormKind::Serial),
+                    window,
+                    cx,
+                );
+            }
+            MenuAction::FindInTerminal => {
+                self.dispatch_keymap_action(KeymapAction::FindInTerminal, window, cx);
+            }
+            MenuAction::Copy => {
+                if let Some(slot) = self.focused_slot() {
+                    if let Some(term) = self.terminals.get(&slot) {
+                        let _ = term.read(cx).has_selection();
+                        self.status = "Copy selection from focused terminal".into();
+                    }
+                }
+            }
+            MenuAction::Paste => {
+                self.status = "Paste into focused terminal (Ctrl+V / bracketed paste)".into();
+            }
+            MenuAction::CloseTab => {
+                if let Some(slot) = self.focused_slot() {
+                    if let Some(term) = self.terminals.get(&slot) {
+                        term.update(cx, |t, cx| {
+                            t.close_requested = true;
+                            cx.notify();
+                        });
+                    }
+                }
+            }
+            MenuAction::StartSessionLog => {
+                self.handle_palette_action(PaletteAction::StartSessionLog, window, cx);
+            }
+            MenuAction::StopSessionLog => {
+                self.handle_palette_action(PaletteAction::StopSessionLog, window, cx);
+            }
+            MenuAction::OpenTunnels => {
+                self.chrome.active_view = ActivityRailView::Tunnels;
+                self.chrome.sidebar_visible = true;
+                self.apply_dock_layout(window, cx);
+            }
+            MenuAction::OpenSftp => {
+                self.handle_palette_action(PaletteAction::OpenSftp, window, cx);
             }
         }
     }
@@ -1294,6 +1814,11 @@ impl AppState {
         }
 
         if keystroke.key == "escape" {
+            if self.context_menu.is_some() {
+                self.context_menu = None;
+                cx.notify();
+                return;
+            }
             self.command_palette.open = false;
             self.command_palette.query.clear();
             self.command_palette.selected = 0;
@@ -1514,6 +2039,8 @@ impl Render for AppState {
         self.poll_profile_form(window, cx);
         self.poll_transport_form(window, cx);
         self.poll_tunnel_panel(cx);
+        self.poll_tunnel_context(cx);
+        self.poll_terminals(window, cx);
         self.sync_paste_modal(cx);
         self.poll_modals(cx);
         self.poll_vault_setup(window, cx);
@@ -1555,6 +2082,7 @@ impl Render for AppState {
         let sync_on = self.sync_active_for_toolbar();
         let tunnel_count = self.tunnel_totals.active_tunnels;
         let zoom_pct = (self.ui_zoom.scale * 100.0).round() as i32;
+        let left_status = truncate_status_end(&status_bar_left_text(&self.status, zoom_pct), 72);
         let status_bar = div()
             .id("status-bar")
             .flex_shrink_0()
@@ -1564,19 +2092,28 @@ impl Render for AppState {
             .flex()
             .items_center()
             .justify_between()
+            .gap_2()
             .bg(theme.secondary)
             .text_color(theme.secondary_foreground)
             .text_size(px(12.))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(self.status.clone())
-                    .child(format!("Zoom {zoom_pct}%")),
+                    .id("status-left")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("status-left-text")
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(left_status),
+                    ),
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_3()
@@ -1668,6 +2205,20 @@ impl Render for AppState {
         let toolbar = MainToolbar::render(&self.keymap, sync_on, cx, |this, action, window, cx| {
             this.handle_toolbar_action(action, window, cx);
         });
+        const WORKSPACE_MAIN_W: f32 = 900.0;
+        const WORKSPACE_MAIN_H: f32 = 560.0;
+        let main_origin_x = ACTIVITY_RAIL_WIDTH_PX
+            + if self.chrome.sidebar_visible {
+                self.chrome.sidebar_width_px
+            } else {
+                0.0
+            };
+        let split_handle_layouts = layout_split_handles(
+            &self.connection_flow.dock.layout,
+            WORKSPACE_MAIN_W,
+            WORKSPACE_MAIN_H,
+        );
+        let split_drag_path = self.split_drag.as_ref().map(|d| d.path.clone());
         div()
             .size_full()
             .relative()
@@ -1698,7 +2249,113 @@ impl Render for AppState {
                                     this.select_activity_view(view, window, cx);
                                 },
                             ))
-                            .child(div().flex_1().min_w(px(0.)).child(self.dock.clone())),
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(self.dock.clone())
+                            .children(split_handle_layouts.into_iter().map(|mut layout| {
+                                layout.center_x += main_origin_x;
+                                let path = layout.path.clone();
+                                let active = split_drag_path
+                                    .as_ref()
+                                    .is_some_and(|active_path| active_path == &path);
+                                split_resize_handle(
+                                    &layout,
+                                    active,
+                                    cx,
+                                    |this, mut payload, _, cx| {
+                                        if let Some((axis, ratio)) = split_at_path(
+                                            &this.connection_flow.dock.layout,
+                                            &payload.path,
+                                        ) {
+                                            payload.axis = axis;
+                                            payload.ratio_at_press = ratio;
+                                            payload.span_px = match axis {
+                                                SplitAxis::Horizontal => WORKSPACE_MAIN_W,
+                                                SplitAxis::Vertical => WORKSPACE_MAIN_H,
+                                            };
+                                        }
+                                        this.split_drag = Some(payload);
+                                        cx.notify();
+                                    },
+                                    |this, pointer_main, window, cx| {
+                                        let Some(drag) = this.split_drag.as_ref() else {
+                                            return;
+                                        };
+                                        let delta = pointer_main - drag.press_main;
+                                        let new_ratio = split_ratio_after_drag(
+                                            drag.axis,
+                                            drag.span_px,
+                                            drag.ratio_at_press,
+                                            delta,
+                                        );
+                                        apply_split_ratio(
+                                            &mut this.connection_flow.dock.layout,
+                                            &drag.path,
+                                            new_ratio,
+                                        );
+                                        this.apply_dock_layout(window, cx);
+                                        cx.notify();
+                                    },
+                                    |this, window, cx| {
+                                        if this.split_drag.take().is_some() {
+                                            this.persist_workspace();
+                                        }
+                                        cx.notify();
+                                    },
+                                    |this, path, window, cx| {
+                                        reset_split_at_path(
+                                            &mut this.connection_flow.dock.layout,
+                                            &path,
+                                        );
+                                        this.apply_dock_layout(window, cx);
+                                        this.persist_workspace();
+                                        cx.notify();
+                                    },
+                                )
+                            }))
+                            .when(self.chrome.sidebar_visible, |col| {
+                                let handle_left = ACTIVITY_RAIL_WIDTH_PX
+                                    + self.chrome.sidebar_width_px
+                                    - crate::vm::SPLIT_HANDLE_HIT_PX * 0.5;
+                                col.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(handle_left))
+                                        .top(px(0.))
+                                        .bottom(px(0.))
+                                        .child(sidebar_resize_handle(
+                                            self.sidebar_drag.is_some(),
+                                            cx,
+                                            |this, mut payload, _, cx| {
+                                                payload.width_at_press =
+                                                    this.chrome.sidebar_width_px;
+                                                this.sidebar_drag = Some(payload);
+                                                cx.notify();
+                                            },
+                                            |this, pointer_x, window, cx| {
+                                                let Some(drag) = this.sidebar_drag else {
+                                                    return;
+                                                };
+                                                let delta = pointer_x - drag.press_x;
+                                                this.chrome.set_sidebar_width(
+                                                    sidebar_width_after_drag(
+                                                        drag.width_at_press,
+                                                        delta,
+                                                    ),
+                                                );
+                                                this.apply_dock_layout(window, cx);
+                                                cx.notify();
+                                            },
+                                            |this, window, cx| {
+                                                if this.sidebar_drag.take().is_some() {
+                                                    this.persist_workspace();
+                                                }
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                            }),
                     )
                     .child(status_bar),
             )
@@ -1713,6 +2370,20 @@ impl Render for AppState {
             .when_some(lock_overlay, |el, overlay| el.child(overlay))
             .when_some(change_password_modal, |el, m| el.child(m))
             .when_some(health_modal, |el, m| el.child(m))
+            .when_some(
+                render_context_menu(
+                    self.context_menu.as_ref(),
+                    cx,
+                    |this, action, window, cx| {
+                        this.handle_context_menu_action(action, window, cx);
+                    },
+                    |this, _, cx| {
+                        this.context_menu = None;
+                        cx.notify();
+                    },
+                ),
+                |el, menu| el.child(menu),
+            )
     }
 }
 

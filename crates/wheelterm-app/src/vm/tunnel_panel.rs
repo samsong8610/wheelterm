@@ -42,6 +42,14 @@ impl TunnelPanelModel {
         }
     }
 
+    pub fn tunnel_address(rule: &TunnelRule) -> String {
+        match rule {
+            TunnelRule::Local(l) => format!("{}:{}", l.bind_host, l.bind_port),
+            TunnelRule::Remote(r) => format!("{}:{}", r.bind_host, r.bind_port),
+            TunnelRule::Dynamic(d) => format!("{}:{} (SOCKS)", d.bind_host, d.bind_port),
+        }
+    }
+
     pub fn rule_summary(rule: &TunnelRule) -> String {
         match rule {
             TunnelRule::Local(l) => format!(

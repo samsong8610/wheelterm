@@ -5,7 +5,8 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, Window,
+    div, px, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    MouseButton, Window,
 };
 
 use super::ui_theme::panel_surface;
@@ -23,12 +24,13 @@ pub enum TunnelPanelAction {
 pub struct TunnelDockPanel {
     focus: FocusHandle,
     pub profile_id: Option<ProfileId>,
-    model: TunnelPanelModel,
+    pub model: TunnelPanelModel,
     bind_port: Entity<InputState>,
     target_host: Entity<InputState>,
     target_port: Entity<InputState>,
     pub kind: TunnelKindDraft,
     pub pending: Option<TunnelPanelAction>,
+    pub pending_context: Option<(usize, f32, f32)>,
 }
 
 impl TunnelDockPanel {
@@ -42,7 +44,12 @@ impl TunnelDockPanel {
             target_port: cx.new(|cx| InputState::new(window, cx)),
             kind: TunnelKindDraft::Local,
             pending: None,
+            pending_context: None,
         }
+    }
+
+    pub fn take_context_request(&mut self) -> Option<(usize, f32, f32)> {
+        self.pending_context.take()
     }
 
     pub fn set_profile(&mut self, profile_id: ProfileId) {
@@ -139,28 +146,116 @@ impl Render for TunnelDockPanel {
                     }))
                     .child("Refresh stats"),
             )
-            .children(rows.into_iter().map(|row| {
-                let rule = row.rule.clone();
+            .children(rows.into_iter().enumerate().map(|(idx, row)| {
+                let rule_for_start = row.rule.clone();
+                let rule_for_stop = row.rule.clone();
+                let rule_for_delete = row.rule.clone();
                 let summary = TunnelPanelModel::rule_summary(&row.rule);
                 let label = TunnelPanelModel::rule_kind_label(&row.rule);
+                let running = row.active;
+                let addr = TunnelPanelModel::tunnel_address(&row.rule);
                 div()
+                    .id(format!("tunnel-row-{idx}"))
                     .flex()
                     .flex_col()
+                    .gap_1()
+                    .p_1()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .on_mouse_down(MouseButton::Right, {
+                        cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                            this.pending_context = Some((
+                                idx,
+                                f32::from(event.position.x),
+                                f32::from(event.position.y),
+                            ));
+                            cx.notify();
+                        })
+                    })
                     .child(format!(
                         "{label} {summary} | conn={} ↑{} ↓{}",
                         row.connections, row.bytes_sent, row.bytes_received
                     ))
+                    .child(div().text_color(cx.theme().muted_foreground).child(addr))
                     .child(
                         div()
-                            .id("close-tunnel")
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pending = Some(TunnelPanelAction::Close(rule.clone()));
-                                cx.notify();
-                            }))
-                            .child("Close"),
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id(format!("tunnel-start-{idx}"))
+                                    .cursor_pointer()
+                                    .when(!running, |el| {
+                                        let rule_for_start = rule_for_start.clone();
+                                        el.on_click(cx.listener(move |this, _, _, cx| {
+                                            let draft = rule_to_draft(&rule_for_start);
+                                            this.pending = Some(TunnelPanelAction::Open(draft));
+                                            cx.notify();
+                                        }))
+                                    })
+                                    .text_color(if running {
+                                        cx.theme().muted_foreground
+                                    } else {
+                                        cx.theme().link
+                                    })
+                                    .child("Start"),
+                            )
+                            .child(
+                                div()
+                                    .id(format!("tunnel-stop-{idx}"))
+                                    .cursor_pointer()
+                                    .when(running, |el| {
+                                        let rule_for_stop = rule_for_stop.clone();
+                                        el.on_click(cx.listener(move |this, _, _, cx| {
+                                            this.pending = Some(TunnelPanelAction::Close(
+                                                rule_for_stop.clone(),
+                                            ));
+                                            cx.notify();
+                                        }))
+                                    })
+                                    .text_color(if running {
+                                        cx.theme().link
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    })
+                                    .child("Stop"),
+                            )
+                            .child(
+                                div()
+                                    .id(format!("close-tunnel-{idx}"))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.pending =
+                                            Some(TunnelPanelAction::Close(rule_for_delete.clone()));
+                                        cx.notify();
+                                    }))
+                                    .child("Delete"),
+                            ),
                     )
             }))
+    }
+}
+
+fn rule_to_draft(rule: &TunnelRule) -> NewTunnelDraft {
+    match rule {
+        TunnelRule::Local(l) => NewTunnelDraft {
+            kind: TunnelKindDraft::Local,
+            bind_port: l.bind_port,
+            target_host: l.target_host.clone(),
+            target_port: l.target_port,
+        },
+        TunnelRule::Remote(r) => NewTunnelDraft {
+            kind: TunnelKindDraft::Remote,
+            bind_port: r.bind_port,
+            target_host: r.target_host.clone(),
+            target_port: r.target_port,
+        },
+        TunnelRule::Dynamic(d) => NewTunnelDraft {
+            kind: TunnelKindDraft::Dynamic,
+            bind_port: d.bind_port,
+            target_host: String::new(),
+            target_port: 0,
+        },
     }
 }
 

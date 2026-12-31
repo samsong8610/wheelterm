@@ -2,9 +2,11 @@
 
 #![allow(dead_code, unused_imports)]
 
+mod chrome_interaction;
 mod command_palette;
 mod command_sender;
 mod connection_flow;
+mod context_menu;
 mod dock_state;
 mod host_key_confirm;
 mod keymap_registry;
@@ -17,6 +19,7 @@ mod sftp_panel;
 mod shell_chrome;
 mod shell_layout;
 mod ssh_config_import;
+mod status_bar;
 mod sync_input;
 mod tab_render_policy;
 mod terminal_interaction;
@@ -28,9 +31,18 @@ mod ui_shell;
 mod vault_gate;
 mod vault_password;
 
+pub use chrome_interaction::{
+    apply_split_ratio, flatten_for_sidebar, layout_split_handles, reset_split_at_path,
+    sidebar_width_after_drag, split_at_path, split_ratio_after_drag, FlatSessionRow,
+    SessionSidebarFilter, SplitHandleLayout,
+};
 pub use command_palette::{CommandPalette, PaletteAction};
 pub use command_sender::{CommandSenderService, PreparedSend, SendTarget};
 pub use connection_flow::{ConnectionFlowController, SessionIntent, SessionPlan, TabClosed};
+pub use context_menu::{
+    items_for_surface, ContextMenuActionId, ContextMenuItem, ContextMenuSurface,
+    GroupExpansionState,
+};
 pub use dock_state::{DockNode, DockSessionRegistry, SplitAxis, TabId, TerminalTab};
 pub use host_key_confirm::{
     ApprovedFingerprintVerifier, HostKeyAction, HostKeyConfirmController, HostKeyModal,
@@ -59,6 +71,7 @@ pub use shell_layout::{
     main_area_fraction, MIN_MAIN_AREA_FRACTION, SIDE_RAIL_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
 };
 pub use ssh_config_import::SshConfigImportModel;
+pub use status_bar::{status_bar_left_text, status_bar_right_segments, truncate_status_end};
 pub use sync_input::{SyncGroupId, SyncIndicator, SyncInputRegistry};
 pub use tab_render_policy::{TabRenderCoordinator, TabRenderMode};
 pub use terminal_interaction::{SearchMode, TerminalInteractionState};

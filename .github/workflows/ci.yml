@@ -45,13 +45,17 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
             pkg-config libfontconfig1-dev libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libvulkan-dev
+            libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libegl1-mesa-dev libvulkan-dev
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
       - name: cargo check gui
         run: cargo check -p wheelterm-app --features gui
+
+      - name: cargo test gui chrome icons
+        run: cargo test -p wheelterm-app --features gui wheelterm_assets::tests -- --nocapture
 
   windows-check:
     runs-on: windows-latest

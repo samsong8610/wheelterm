@@ -113,8 +113,15 @@ pub fn daily_log_naming_hint(app_dir: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::MutexGuard;
 
     use super::*;
+
+    /// Serialize tests that read or write the process-wide runtime log level.
+    fn runtime_log_level_test_lock() -> MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     #[test]
     fn daily_log_naming_documents_pattern() {
@@ -131,6 +138,7 @@ mod tests {
 
     #[test]
     fn set_global_log_level_updates_runtime_env() {
+        let _lock = runtime_log_level_test_lock();
         let dir = tempfile::tempdir().unwrap();
         let paths = WheeltermPaths::with_root(dir.path().to_path_buf());
         let _guard = init_logging(&paths, "info", false);
@@ -140,6 +148,7 @@ mod tests {
 
     #[test]
     fn reload_handle_updates_filters() {
+        let _lock = runtime_log_level_test_lock();
         let dir = tempfile::tempdir().unwrap();
         let paths = WheeltermPaths::with_root(dir.path().to_path_buf());
         let _guard = init_logging(&paths, "info", false);
