@@ -146,15 +146,48 @@ impl ProfileModalUi {
         let errors = form.errors;
         let (card_bg, card_border, card_fg) = modal_card_surface(cx);
         let (primary_bg, primary_fg) = primary_button_surface(cx);
-        let m = modal.read(cx);
+        let (
+            focus,
+            name,
+            group,
+            host,
+            port,
+            user,
+            password,
+            key_path,
+            passphrase,
+            proxy_jump,
+            serial_port,
+            baud,
+            shell_path,
+            work_dir,
+        ) = {
+            let ui = modal.read(cx);
+            (
+                ui.focus.clone(),
+                ui.name.clone(),
+                ui.group.clone(),
+                ui.host.clone(),
+                ui.port.clone(),
+                ui.user.clone(),
+                ui.password.clone(),
+                ui.key_path.clone(),
+                ui.passphrase.clone(),
+                ui.proxy_jump.clone(),
+                ui.serial_port.clone(),
+                ui.baud.clone(),
+                ui.shell_path.clone(),
+                ui.work_dir.clone(),
+            )
+        };
 
         let scroll_body = div()
             .flex()
             .flex_col()
             .gap_2()
             .child(two_column_row(
-                labeled_input("Name", errors.name.as_deref(), &m.name),
-                labeled_input("Group (optional)", None, &m.group),
+                labeled_input("Name", errors.name.as_deref(), &name),
+                labeled_input("Group (optional)", None, &group),
             ))
             .child(div().child("Protocol"))
             .child(
@@ -188,12 +221,12 @@ impl ProfileModalUi {
             )
             .when(protocol == ProfileProtocol::Ssh, |el| {
                 el.child(two_column_row(
-                    labeled_input("Host", errors.host.as_deref(), &m.host),
-                    labeled_input("Port", errors.port.as_deref(), &m.port),
+                    labeled_input("Host", errors.host.as_deref(), &host),
+                    labeled_input("Port", errors.port.as_deref(), &port),
                 ))
                 .child(two_column_row(
-                    labeled_input("Username", errors.username.as_deref(), &m.user),
-                    labeled_input("ProxyJump (optional)", None, &m.proxy_jump),
+                    labeled_input("Username", errors.username.as_deref(), &user),
+                    labeled_input("ProxyJump (optional)", None, &proxy_jump),
                 ))
                 .child(div().child("Authentication"))
                 .child(
@@ -206,27 +239,27 @@ impl ProfileModalUi {
                         .child(auth_btn(cx, SshAuthMethod::SshAgent, "SSH Agent")),
                 )
                 .when(auth_method == SshAuthMethod::Password, |e| {
-                    e.child(labeled_input("Password (Keyring/Vault)", None, &m.password))
+                    e.child(labeled_input("Password (Keyring/Vault)", None, &password))
                 })
                 .when(auth_method == SshAuthMethod::PrivateKey, |e| {
-                    e.child(labeled_input("Private key path", None, &m.key_path))
+                    e.child(labeled_input("Private key path", None, &key_path))
                         .child(labeled_input(
                             "Passphrase (Keyring/Vault)",
                             None,
-                            &m.passphrase,
+                            &passphrase,
                         ))
                 })
             })
             .when(protocol == ProfileProtocol::Serial, |el| {
                 el.child(two_column_row(
-                    labeled_input("Serial port", errors.serial_port.as_deref(), &m.serial_port),
-                    labeled_input("Baud rate", errors.baud_rate.as_deref(), &m.baud),
+                    labeled_input("Serial port", errors.serial_port.as_deref(), &serial_port),
+                    labeled_input("Baud rate", errors.baud_rate.as_deref(), &baud),
                 ))
             })
             .when(protocol == ProfileProtocol::LocalShell, |el| {
                 el.child(two_column_row(
-                    labeled_input("Shell executable (empty = default)", None, &m.shell_path),
-                    labeled_input("Working directory (optional)", None, &m.work_dir),
+                    labeled_input("Shell executable (empty = default)", None, &shell_path),
+                    labeled_input("Working directory (optional)", None, &work_dir),
                 ))
             })
             .when(errors.general.is_some(), |el| {
@@ -306,7 +339,7 @@ impl ProfileModalUi {
                 .border_color(card_border)
                 .text_color(card_fg)
                 .text_size(px(13.))
-                .track_focus(&m.focus)
+                .track_focus(&focus)
                 .child(
                     div()
                         .flex_shrink_0()
