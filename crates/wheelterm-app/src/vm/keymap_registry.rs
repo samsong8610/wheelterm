@@ -136,7 +136,53 @@ impl Default for KeymapRegistry {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeymapExport {
+    pub preset: KeymapPresetId,
+    pub overrides: HashMap<KeymapAction, KeyChord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeymapImportError {
+    Json(String),
+    UnknownAction(String),
+    InvalidChord(String),
+}
+
+impl std::fmt::Display for KeymapImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KeymapImportError::Json(e) => write!(f, "invalid keymap JSON: {e}"),
+            KeymapImportError::UnknownAction(a) => write!(f, "unknown keymap action: {a}"),
+            KeymapImportError::InvalidChord(c) => write!(f, "invalid key chord: {c}"),
+        }
+    }
+}
+
 impl KeymapRegistry {
+    pub fn export_document(&self) -> KeymapExport {
+        KeymapExport {
+            preset: self.preset,
+            overrides: self.overrides.clone(),
+        }
+    }
+
+    pub fn export_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(&self.export_document())
+    }
+
+    pub fn import_json(&mut self, raw: &str) -> Result<(), KeymapImportError> {
+        let doc: KeymapExport =
+            serde_json::from_str(raw).map_err(|e| KeymapImportError::Json(e.to_string()))?;
+        for (action, chord) in &doc.overrides {
+            validate_chord(action, chord)?;
+        }
+        self.preset = doc.preset;
+        self.overrides = doc.overrides;
+        self.ensure_e2e_palette_alias();
+        Ok(())
+    }
+
     pub fn with_preset(preset: KeymapPresetId) -> Self {
         let mut reg = Self {
             preset,
@@ -287,6 +333,25 @@ fn default_pty_rules() -> HashMap<String, PtyKeyDisposition> {
     };
     m.insert(pty_rule_key("f", &ctrl_f), PtyKeyDisposition::InterceptApp);
     m
+}
+
+fn validate_chord(_action: &KeymapAction, chord: &KeyChord) -> Result<(), KeymapImportError> {
+    if chord.key.trim().is_empty() {
+        return Err(KeymapImportError::InvalidChord(
+            "key must not be empty".into(),
+        ));
+    }
+    if !chord
+        .key
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '\\'))
+    {
+        return Err(KeymapImportError::InvalidChord(format!(
+            "unsupported key name `{}`",
+            chord.key
+        )));
+    }
+    Ok(())
 }
 
 fn preset_bindings(preset: KeymapPresetId) -> Vec<(KeymapAction, KeyChord)> {
@@ -454,5 +519,32 @@ mod tests {
         let key = pty_rule_key("r", &mods(true, false));
         reg.pty_rules.insert(key, PtyKeyDisposition::InterceptApp);
         assert!(reg.should_intercept_in_terminal("r", &mods(true, false)));
+    }
+
+    #[test]
+    fn keymap_export_import_round_trip() {
+        let mut reg = KeymapRegistry::with_preset(KeymapPresetId::Zed);
+        reg.set_override(
+            KeymapAction::ToggleSidebar,
+            KeyChord::chord("b", true, true, false),
+        );
+        let json = reg.export_json().unwrap();
+        let mut other = KeymapRegistry::default();
+        other.import_json(&json).unwrap();
+        assert_eq!(other.preset, KeymapPresetId::Zed);
+        assert_eq!(
+            other.primary_binding(KeymapAction::ToggleSidebar),
+            reg.primary_binding(KeymapAction::ToggleSidebar)
+        );
+    }
+
+    #[test]
+    fn keymap_import_rejects_empty_key() {
+        let bad = concat!(
+            r#"{"preset":"WheelTermDefault","overrides":{"CommandPalette":{"#,
+            r#""key":"","ctrl":true,"alt":false,"shift":false,"platform":false}}}}"#
+        );
+        let mut reg = KeymapRegistry::default();
+        assert!(reg.import_json(bad).is_err());
     }
 }

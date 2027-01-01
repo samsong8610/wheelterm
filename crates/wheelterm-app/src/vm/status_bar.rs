@@ -22,13 +22,17 @@ pub fn truncate_status_end(text: &str, max_chars: usize) -> String {
     out
 }
 
+pub fn status_bar_center_metrics(health: &RuntimeHealthSnapshot) -> String {
+    health.status_bar_metrics()
+}
+
 pub fn status_bar_right_segments(
     health: &RuntimeHealthSnapshot,
     tunnel_count: u32,
     sync_on: bool,
 ) -> Vec<String> {
     vec![
-        health.status_bar_summary(),
+        health.status_bar_metrics(),
         format!("Tunnels: {tunnel_count}"),
         if sync_on {
             "Sync: on".into()
@@ -67,6 +71,30 @@ mod tests {
         let left = truncate_status_end(&status_bar_left_text(msg, 100), 72);
         assert!(left.chars().count() <= 72);
         assert!(!left.contains('\n'));
+    }
+
+    #[test]
+    fn center_metrics_omit_transient_notice() {
+        let health = RuntimeHealthSnapshot {
+            active_ssh_connections: 0,
+            active_terminal_channels: 0,
+            active_tunnels: 0,
+            tunnel_bytes_sent: 0,
+            tunnel_bytes_received: 0,
+            disconnect_count: 0,
+            memory_active_scrollback: 0,
+            memory_inactive_scrollback: 0,
+            offscreen_tabs: 0,
+            log_level: "info".into(),
+            log_dir: "/tmp".into(),
+            last_notice: "No ~/.ssh/config found".into(),
+        };
+        let center = status_bar_center_metrics(&health);
+        assert!(center.contains("SSH:0"));
+        assert!(!center.contains("No ~/.ssh/config"));
+        let left = status_bar_left_text("No ~/.ssh/config found", 100);
+        assert!(left.contains("No ~/.ssh/config found"));
+        assert!(!left.contains("SSH:"));
     }
 
     #[test]

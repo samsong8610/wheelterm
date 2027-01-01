@@ -54,6 +54,26 @@ impl WheeltermPaths {
     pub fn default_session_log_path(&self) -> PathBuf {
         self.logs_sessions_dir().join("active-session.log")
     }
+
+    /// Directory for custom `.json` / `.toml` theme files (created on demand).
+    pub fn themes_dir(&self) -> PathBuf {
+        #[cfg(windows)]
+        {
+            if self.windows_readonly_exe_fallback {
+                return self.root.join("themes");
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(parent) = exe.parent() {
+                    return parent.join("themes");
+                }
+            }
+            self.root.join("themes")
+        }
+        #[cfg(not(windows))]
+        {
+            self.root.join("themes")
+        }
+    }
 }
 
 fn resolve_root() -> std::io::Result<(PathBuf, bool)> {
@@ -154,6 +174,7 @@ mod tests {
         let paths = WheeltermPaths::with_root(root.path().to_path_buf());
         assert_eq!(paths.logs_app_dir(), root.path().join("logs").join("app"));
         assert_eq!(paths.known_hosts_path(), root.path().join("known_hosts"));
+        assert_eq!(paths.themes_dir(), root.path().join("themes"));
     }
 
     #[test]

@@ -5,6 +5,7 @@ use super::vault_gate::VaultGateState;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellThemeMode {
     Dark,
+    Light,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

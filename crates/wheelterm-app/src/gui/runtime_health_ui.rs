@@ -1,9 +1,12 @@
 //! Runtime health modal (headless snapshot rendered in GUI).
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, rgb, Context};
+use gpui_kit::{div, px, Context};
 
 use crate::operability::RuntimeHealthSnapshot;
+
+use super::ui_theme::{modal_card_surface, primary_button_surface, unified_modal_root};
 
 pub fn render_runtime_health_modal(
     open: bool,
@@ -13,16 +16,19 @@ pub fn render_runtime_health_modal(
     if !open {
         return None;
     }
-    Some(
+    let (card_bg, card_border, card_fg) = modal_card_surface(cx);
+    let (primary_bg, primary_fg) = primary_button_surface(cx);
+    Some(unified_modal_root(
         div()
             .id("runtime-health-modal")
-            .absolute()
-            .top(px(72.))
-            .left(px(96.))
             .p_4()
-            .bg(rgb(0x252526))
+            .w(px(520.))
+            .max_h(px(420.))
+            .overflow_y_scrollbar()
+            .bg(card_bg)
             .border_1()
-            .border_color(rgb(0x555555))
+            .border_color(card_border)
+            .text_color(card_fg)
             .flex()
             .flex_col()
             .gap_2()
@@ -38,11 +44,16 @@ pub fn render_runtime_health_modal(
                     .id("runtime-health-close")
                     .cursor_pointer()
                     .mt_2()
+                    .px_2()
+                    .py_1()
+                    .bg(primary_bg)
+                    .text_color(primary_fg)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.health_modal_open = false;
                         cx.notify();
                     }))
                     .child("Close"),
             ),
-    )
+        cx,
+    ))
 }

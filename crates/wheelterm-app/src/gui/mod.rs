@@ -65,17 +65,21 @@ use crate::operability::{
 };
 use crate::vm::{
     apply_split_ratio, change_vault_password_validated, clamp_window_size,
-    connect_and_open_terminal, create_vault_with_validated_password, items_for_surface,
-    layout_split_handles, local_shell_draft_from_profile, registry_with_transports,
-    reset_split_at_path, serial_draft_from_profile, sidebar_width_after_drag, split_at_path,
-    split_ratio_after_drag, status_bar_left_text, truncate_status_end, ActivityRailView,
-    ChromeLayoutState, CommandPalette, ConnectionFlowController, ContextMenuActionId,
-    ContextMenuSurface, GpuiModifiers, GroupExpansionState, HostKeyConfirmController, HostKeyModal,
-    KeymapAction, KeymapRegistry, LayoutRestoreController, LocalVaultChoice, LockScreenConfig,
-    LockScreenController, LockUnlockOutcome, PaletteAction, ProfileEditorService, ReconnectPolicy,
-    SessionIntent, SessionPlan, SessionTreeModel, SplitAxis, SshAuthMethod, SshConfigImportModel,
-    SshProfileDraft, SyncInputRegistry, TabId, TabRenderCoordinator, TunnelPanelModel, UiZoomState,
-    VaultGateState, VaultOperationError, ACTIVITY_RAIL_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
+    connect_and_open_terminal, create_vault_with_validated_password, import_theme_file,
+    items_for_surface, layout_split_handles, local_shell_draft_from_profile,
+    modal_blocks_global_shortcuts, on_modal_enter, on_modal_escape, registry_with_transports,
+    reset_split_at_path, resolve_active_modal, serial_draft_from_profile, sidebar_width_after_drag,
+    split_at_path, split_ratio_after_drag, status_bar_center_metrics, status_bar_left_text,
+    truncate_status_end, ActiveModal, ActivityRailView, ChromeLayoutState, CommandPalette,
+    ConnectionFlowController, ContextMenuActionId, ContextMenuSurface, GpuiModifiers,
+    GroupExpansionState, HostKeyConfirmController, HostKeyModal, KeymapAction, KeymapPresetId,
+    KeymapRegistry, LayoutRestoreController, LocalVaultChoice, LockScreenConfig,
+    LockScreenController, LockUnlockOutcome, ModalEnterOutcome, ModalEscapeOutcome, PaletteAction,
+    PasteConfirmView, ProfileEditorService, ReconnectPolicy, SessionIntent, SessionPlan,
+    SessionTreeModel, SplitAxis, SshAuthMethod, SshConfigImportModel, SshProfileDraft,
+    SyncInputRegistry, TabId, TabRenderCoordinator, ThemeLoader, TunnelPanelModel, UiPreferences,
+    UiZoomState, VaultGateState, VaultOperationError, ACTIVITY_RAIL_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
+    WHEELTERM_DARK_ID, WHEELTERM_LIGHT_ID,
 };
 use activity_rail::ActivityRail;
 use menu_bar::{InWindowMenuBar, MenuAction};
@@ -92,8 +96,6 @@ pub fn run(paths: &wheelterm_core::WheeltermPaths) -> anyhow::Result<()> {
         .run(move |cx: &mut App| {
             tracing::info!("gpui application launched, calling gpui_kit::init");
             gpui_kit::init(cx);
-            ui_theme::apply_dark_theme(None, cx);
-
             let (win_w, win_h) = clamp_window_size(1280.0, 800.0, 1280.0, 800.0);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size(px(win_w), px(win_h)), cx)),
@@ -170,6 +172,7 @@ pub struct AppState {
     tunnel_totals: TunnelTrafficTotals,
     health_notice: String,
     keymap: KeymapRegistry,
+    theme_loader: ThemeLoader,
     chrome: ChromeLayoutState,
     ui_zoom: UiZoomState,
     sftp_panel: Entity<SftpPanel>,
@@ -186,7 +189,6 @@ impl AppState {
         paths: &wheelterm_core::WheeltermPaths,
     ) -> Self {
         tracing::info!("AppState::new begin");
-        ui_theme::apply_dark_theme(Some(window), cx);
         tracing::info!(path = %paths.root.display(), "using wheelterm data directory");
         if let Err(err) = std::fs::create_dir_all(&paths.root) {
             tracing::warn!(error = %err, "could not create data directory");
@@ -217,14 +219,26 @@ impl AppState {
         let mut layout_restore = LayoutRestoreController::default();
         let mut chrome = ChromeLayoutState::default();
         let mut ui_zoom = UiZoomState::new();
+        let mut theme_loader = ThemeLoader::default();
+        let mut keymap = KeymapRegistry::default();
         if let Ok(Some(restored)) = LayoutRestoreController::load_from_store(&profile_store) {
             restored.apply_layout_to(&mut connection_flow.dock);
             if let Some(snap) = &restored.snapshot {
                 chrome = snap.chrome.clone();
                 ui_zoom = snap.ui_zoom;
+                theme_loader.selection = snap.theme_selection.clone();
+                let prefs = UiPreferences {
+                    theme_selection: snap.theme_selection.clone(),
+                    keymap_preset: snap.keymap_preset,
+                    keymap_overrides: snap.keymap_overrides.clone(),
+                };
+                prefs.apply_to_keymap(&mut keymap);
             }
             layout_restore = restored;
         }
+        theme_loader.refresh_catalog(paths);
+        let resolved_theme = theme_loader.active_theme(paths);
+        ui_theme::apply_resolved_theme(&resolved_theme, Some(window), cx);
 
         let vault_path = paths.vault_path();
         let vault_gate = VaultGateState::detect(&vault_path);
@@ -294,7 +308,8 @@ impl AppState {
             disconnect_count: 0,
             tunnel_totals: TunnelTrafficTotals::default(),
             health_notice: String::new(),
-            keymap: KeymapRegistry::default(),
+            keymap,
+            theme_loader,
             chrome,
             ui_zoom,
             sftp_panel,
@@ -1134,12 +1149,128 @@ impl AppState {
             disconnect_count: self.disconnect_count,
             memory_budget: self.tab_render.budget,
             offscreen_tabs,
-            last_notice: if self.health_notice.is_empty() {
-                self.status.clone()
-            } else {
-                self.health_notice.clone()
-            },
+            last_notice: self.health_notice.clone(),
         }
+    }
+
+    fn ui_preferences(&self) -> UiPreferences {
+        UiPreferences::capture_from(&self.keymap, &self.theme_loader)
+    }
+
+    fn apply_theme_id(
+        &mut self,
+        theme_id: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.theme_loader.set_active_id(theme_id);
+        self.theme_loader.refresh_catalog(&self.paths);
+        let resolved = self.theme_loader.active_theme(&self.paths);
+        ui_theme::apply_resolved_theme(&resolved, Some(window), cx);
+        self.status = format!("Theme: {}", resolved.display_name);
+        self.persist_workspace();
+        cx.notify();
+    }
+
+    fn set_keymap_preset(
+        &mut self,
+        preset: KeymapPresetId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keymap.set_preset(preset);
+        self.status = format!("Keymap preset: {:?}", preset);
+        self.persist_workspace();
+        let _ = window;
+        cx.notify();
+    }
+
+    fn export_keymap_json(&mut self) -> Result<(), String> {
+        let json = self
+            .keymap
+            .export_json()
+            .map_err(|e| format!("export failed: {e}"))?;
+        let path = self.paths.root.join("keymap-export.json");
+        std::fs::write(&path, json).map_err(|e| format!("write {}: {e}", path.display()))?;
+        self.status = format!("Keymap exported to {}", path.display());
+        Ok(())
+    }
+
+    fn import_keymap_from_path(&mut self, path: &std::path::Path) -> Result<(), String> {
+        let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        self.keymap.import_json(&raw).map_err(|e| e.to_string())?;
+        self.status = format!("Keymap imported from {}", path.display());
+        self.persist_workspace();
+        Ok(())
+    }
+
+    #[cfg(feature = "gui")]
+    fn pick_import_path(title: &str) -> Option<std::path::PathBuf> {
+        rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter("JSON / TOML", &["json", "toml"])
+            .pick_file()
+    }
+
+    fn import_custom_theme_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "gui")]
+        {
+            if let Some(path) = Self::pick_import_path("Import custom theme") {
+                match import_theme_file(&path, &self.paths.themes_dir()) {
+                    Ok(id) => {
+                        self.apply_theme_id(id, window, cx);
+                    }
+                    Err(err) => {
+                        self.status = format!("Theme import failed: {err}");
+                        cx.notify();
+                    }
+                }
+            }
+        }
+    }
+
+    fn import_keymap_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "gui")]
+        {
+            if let Some(path) = Self::pick_import_path("Import keymap JSON") {
+                match self.import_keymap_from_path(&path) {
+                    Ok(()) => {}
+                    Err(err) => self.status = err,
+                }
+                let _ = window;
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_themes_folder(&mut self, cx: &mut Context<Self>) {
+        let dir = self.paths.themes_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let handle = spawn_open_logs_folder(dir);
+        cx.spawn(async move |this, cx| {
+            let ok = handle.join().unwrap_or(false);
+            if !ok {
+                let _ = this.update(cx, |state, cx| {
+                    state.status = "Could not open themes folder in file manager".into();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn modal_stack_inputs(&self, cx: &App) -> crate::vm::ModalStackInputs {
+        let change_password_open = self.change_password_ui.read(cx).open;
+        ui_theme::modal_stack_inputs_from_app(
+            self.vault_gate.vault_setup_visible(),
+            self.lock_screen.is_locked() || self.vault_startup_unlock_pending(),
+            self.vault_startup_unlock_pending(),
+            change_password_open,
+            !matches!(self.modals.host_key, HostKeyModal::None),
+            matches!(self.modals.paste, PasteConfirmView::Pending { .. }),
+            self.command_palette.open,
+            self.health_modal_open,
+        )
     }
 
     fn runtime_health_snapshot(&self) -> RuntimeHealthSnapshot {
@@ -1306,6 +1437,41 @@ impl AppState {
                 self.command_palette.open = true;
                 self.status = "Switch session — pick a profile from the palette list".into();
             }
+            PaletteAction::ThemeWheelTermDark => {
+                self.apply_theme_id(WHEELTERM_DARK_ID, window, cx);
+            }
+            PaletteAction::ThemeWheelTermLight => {
+                self.apply_theme_id(WHEELTERM_LIGHT_ID, window, cx);
+            }
+            PaletteAction::ImportCustomTheme => {
+                self.import_custom_theme_dialog(window, cx);
+            }
+            PaletteAction::OpenThemesFolder => {
+                self.open_themes_folder(cx);
+            }
+            PaletteAction::KeymapPresetWheelTermDefault => {
+                self.set_keymap_preset(KeymapPresetId::WheelTermDefault, window, cx);
+            }
+            PaletteAction::KeymapPresetVsCode => {
+                self.set_keymap_preset(KeymapPresetId::VsCode, window, cx);
+            }
+            PaletteAction::KeymapPresetZed => {
+                self.set_keymap_preset(KeymapPresetId::Zed, window, cx);
+            }
+            PaletteAction::KeymapPresetVisualStudio => {
+                self.set_keymap_preset(KeymapPresetId::VisualStudio, window, cx);
+            }
+            PaletteAction::KeymapPresetEclipse => {
+                self.set_keymap_preset(KeymapPresetId::Eclipse, window, cx);
+            }
+            PaletteAction::ExportKeymapJson => {
+                if let Err(err) = self.export_keymap_json() {
+                    self.status = err;
+                }
+            }
+            PaletteAction::ImportKeymapJson => {
+                self.import_keymap_dialog(window, cx);
+            }
         }
         self.command_palette.open = false;
         cx.notify();
@@ -1317,6 +1483,7 @@ impl AppState {
             &self.connection_flow.dock,
             &self.chrome,
             &self.ui_zoom,
+            &self.ui_preferences(),
         );
     }
 
@@ -1667,6 +1834,54 @@ impl AppState {
             MenuAction::Paste => {
                 self.status = "Paste into focused terminal (Ctrl+V / bracketed paste)".into();
             }
+            MenuAction::ThemeWheelTermDark => {
+                self.apply_theme_id(WHEELTERM_DARK_ID, window, cx);
+            }
+            MenuAction::ThemeWheelTermLight => {
+                self.apply_theme_id(WHEELTERM_LIGHT_ID, window, cx);
+            }
+            MenuAction::ImportCustomTheme => {
+                self.import_custom_theme_dialog(window, cx);
+            }
+            MenuAction::OpenThemesFolder => {
+                self.open_themes_folder(cx);
+            }
+            MenuAction::KeymapWheelTermDefault => {
+                self.set_keymap_preset(KeymapPresetId::WheelTermDefault, window, cx);
+            }
+            MenuAction::KeymapVsCode => {
+                self.set_keymap_preset(KeymapPresetId::VsCode, window, cx);
+            }
+            MenuAction::KeymapZed => {
+                self.set_keymap_preset(KeymapPresetId::Zed, window, cx);
+            }
+            MenuAction::KeymapVisualStudio => {
+                self.set_keymap_preset(KeymapPresetId::VisualStudio, window, cx);
+            }
+            MenuAction::KeymapEclipse => {
+                self.set_keymap_preset(KeymapPresetId::Eclipse, window, cx);
+            }
+            MenuAction::ExportKeymapJson => {
+                if let Err(err) = self.export_keymap_json() {
+                    self.status = err;
+                }
+                cx.notify();
+            }
+            MenuAction::ImportKeymapJson => {
+                self.import_keymap_dialog(window, cx);
+            }
+            MenuAction::SwitchCustomTheme(idx) => {
+                if let Some(id) = self
+                    .theme_loader
+                    .catalog()
+                    .iter()
+                    .filter(|e| !e.builtin)
+                    .nth(idx)
+                    .map(|e| e.id.clone())
+                {
+                    self.apply_theme_id(id, window, cx);
+                }
+            }
             MenuAction::CloseTab => {
                 if let Some(slot) = self.focused_slot() {
                     if let Some(term) = self.terminals.get(&slot) {
@@ -1759,6 +1974,50 @@ impl AppState {
             .unwrap_or(false)
     }
 
+    fn dismiss_active_modal(&mut self, active: ActiveModal, cx: &mut Context<Self>) {
+        match active {
+            ActiveModal::RuntimeHealth => self.health_modal_open = false,
+            ActiveModal::CommandPalette => {
+                self.command_palette.open = false;
+                self.command_palette.query.clear();
+                self.command_palette.selected = 0;
+            }
+            ActiveModal::HostKey => self.modals.host_key = HostKeyModal::None,
+            ActiveModal::PasteConfirm => self.modals.paste = PasteConfirmView::Hidden,
+            ActiveModal::ChangeVaultPassword => {
+                self.change_password_ui.update(cx, |ui, _| ui.close_modal());
+            }
+            ActiveModal::VaultSetup | ActiveModal::LockScreen => {}
+        }
+        cx.notify();
+    }
+
+    fn confirm_active_modal(
+        &mut self,
+        active: ActiveModal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match active {
+            ActiveModal::CommandPalette => {
+                if let Some(action) = self.command_palette.selected_action() {
+                    self.handle_palette_action(action, window, cx);
+                }
+            }
+            ActiveModal::RuntimeHealth => self.health_modal_open = false,
+            ActiveModal::PasteConfirm => self.modals.paste_confirm_pending = true,
+            ActiveModal::HostKey => self.modals.host_approve_pending = true,
+            ActiveModal::ChangeVaultPassword => {
+                self.change_password_ui.update(cx, |ui, _| {
+                    ui.submit_pending = true;
+                });
+            }
+            ActiveModal::LockScreen => self.attempt_unlock(window, cx),
+            ActiveModal::VaultSetup => {}
+        }
+        cx.notify();
+    }
+
     fn handle_global_keystroke(
         &mut self,
         keystroke: &Keystroke,
@@ -1788,6 +2047,29 @@ impl AppState {
                 });
             }
             return;
+        }
+
+        let stack = self.modal_stack_inputs(cx);
+        let active_modal = resolve_active_modal(stack);
+        if active_modal != ActiveModal::None {
+            if keystroke.key == "escape" {
+                match on_modal_escape(active_modal, self.vault_startup_unlock_pending()) {
+                    ModalEscapeOutcome::Dismiss => self.dismiss_active_modal(active_modal, cx),
+                    ModalEscapeOutcome::Blocked | ModalEscapeOutcome::NoOp => {}
+                }
+                return;
+            }
+            if keystroke.key == "enter"
+                && on_modal_enter(active_modal) == ModalEnterOutcome::ConfirmPrimary
+            {
+                self.confirm_active_modal(active_modal, window, cx);
+                return;
+            }
+            if modal_blocks_global_shortcuts(active_modal)
+                && active_modal != ActiveModal::CommandPalette
+            {
+                return;
+            }
         }
 
         let mods = GpuiModifiers {
@@ -2120,7 +2402,7 @@ impl Render for AppState {
                     .child(
                         div()
                             .id("health-summary")
-                            .child(health_snapshot.status_bar_summary()),
+                            .child(status_bar_center_metrics(&health_snapshot)),
                     )
                     .child(format!("Tunnels: {tunnel_count}"))
                     .child(if sync_on { "Sync: on" } else { "Sync: off" })
@@ -2193,14 +2475,27 @@ impl Render for AppState {
             .then(|| self.open_menu_index)
             .flatten()
             .map(|idx| {
-                InWindowMenuBar::render_dropdown(
-                    idx,
-                    &self.keymap,
-                    cx,
-                    |this, action, window, cx| {
-                        this.handle_menu_action(action, window, cx);
-                    },
-                )
+                {
+                    let extra_themes = if idx == 3 {
+                        self.theme_loader
+                            .catalog()
+                            .iter()
+                            .filter(|e| !e.builtin)
+                            .map(|e| format!("Theme: {}", e.display_name))
+                            .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
+                    InWindowMenuBar::render_dropdown(
+                        idx,
+                        &self.keymap,
+                        &extra_themes,
+                        cx,
+                        |this, action, window, cx| {
+                            this.handle_menu_action(action, window, cx);
+                        },
+                    )
+                }
             });
         let toolbar = MainToolbar::render(&self.keymap, sync_on, cx, |this, action, window, cx| {
             this.handle_toolbar_action(action, window, cx);
