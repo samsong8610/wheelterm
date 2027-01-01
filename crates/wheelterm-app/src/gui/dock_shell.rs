@@ -9,7 +9,10 @@ use super::sftp_panel::SftpPanel;
 use super::terminal_view::TerminalPanel;
 use super::tunnel_dock::TunnelDockPanel;
 use super::welcome_panel::WelcomePanel;
-use crate::vm::{ActivityRailView, ChromeLayoutState, DockNode, DockSessionRegistry, SplitAxis};
+use crate::vm::{
+    dock_panel_active_index, ActivityRailView, ChromeLayoutState, DockNode, DockSessionRegistry,
+    SplitAxis,
+};
 
 pub fn workspace_shell(
     chrome: &ChromeLayoutState,
@@ -58,7 +61,8 @@ fn layout_from_node(
     let welcome_view = panel_handle(welcome.clone());
     match node {
         DockNode::Tabs { tab_ids, active } => {
-            let mut tabs = DockLayout::tabs().active_index(*active);
+            let panel_active = dock_panel_active_index(*active, tab_ids.len());
+            let mut tabs = DockLayout::tabs().active_index(panel_active);
             tabs = tabs.panel_view(welcome_view.clone(), cx);
             for tab_id in tab_ids {
                 if let Some(tab) = registry.tabs.get(tab_id) {

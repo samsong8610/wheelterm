@@ -1116,6 +1116,7 @@ impl AppState {
         self.refresh_sync_indicators(cx);
         self.persist_workspace();
         self.apply_dock_layout(window, cx);
+        term.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 

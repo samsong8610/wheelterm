@@ -49,7 +49,9 @@ pub use context_menu::{
     items_for_surface, ContextMenuActionId, ContextMenuItem, ContextMenuSurface,
     GroupExpansionState,
 };
-pub use dock_state::{DockNode, DockSessionRegistry, SplitAxis, TabId, TerminalTab};
+pub use dock_state::{
+    dock_panel_active_index, DockNode, DockSessionRegistry, SplitAxis, TabId, TerminalTab,
+};
 pub use host_key_confirm::{
     ApprovedFingerprintVerifier, HostKeyAction, HostKeyConfirmController, HostKeyModal,
 };

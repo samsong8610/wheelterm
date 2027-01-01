@@ -138,6 +138,15 @@ fn push_tab_id(node: &mut DockNode, tab_id: TabId) {
     }
 }
 
+/// GPUI tab bar panel index when panel `0` is the Welcome placeholder and terminal tabs follow.
+pub fn dock_panel_active_index(tabs_active: usize, terminal_tab_count: usize) -> usize {
+    if terminal_tab_count == 0 {
+        0
+    } else {
+        1 + tabs_active.min(terminal_tab_count.saturating_sub(1))
+    }
+}
+
 fn remove_tab_id(node: &mut DockNode, tab_id: &TabId) {
     match node {
         DockNode::Tabs { tab_ids, active } => {
@@ -172,6 +181,15 @@ mod tests {
         reg.close_tab(t2);
         assert!(reg.clear_connection_if_unused(pid));
         assert!(!reg.has_connection(pid));
+    }
+
+    #[test]
+    fn dock_panel_active_index_accounts_for_welcome() {
+        assert_eq!(dock_panel_active_index(0, 0), 0);
+        assert_eq!(dock_panel_active_index(0, 1), 1);
+        assert_eq!(dock_panel_active_index(0, 3), 1);
+        assert_eq!(dock_panel_active_index(2, 3), 3);
+        assert_eq!(dock_panel_active_index(99, 2), 2);
     }
 
     #[test]
