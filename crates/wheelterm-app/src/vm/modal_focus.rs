@@ -10,6 +10,9 @@ pub enum ActiveModal {
     PasteConfirm,
     CommandPalette,
     RuntimeHealth,
+    ProfileForm,
+    DeleteProfileConfirm,
+    TunnelForm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +52,15 @@ pub fn resolve_active_modal(inputs: ModalStackInputs) -> ActiveModal {
     if inputs.runtime_health {
         return ActiveModal::RuntimeHealth;
     }
+    if inputs.delete_profile_confirm {
+        return ActiveModal::DeleteProfileConfirm;
+    }
+    if inputs.profile_form {
+        return ActiveModal::ProfileForm;
+    }
+    if inputs.tunnel_form {
+        return ActiveModal::TunnelForm;
+    }
     ActiveModal::None
 }
 
@@ -62,6 +74,9 @@ pub struct ModalStackInputs {
     pub paste_confirm: bool,
     pub command_palette: bool,
     pub runtime_health: bool,
+    pub profile_form: bool,
+    pub delete_profile_confirm: bool,
+    pub tunnel_form: bool,
 }
 
 pub fn modal_blocks_global_shortcuts(active: ActiveModal) -> bool {
@@ -78,7 +93,10 @@ pub fn on_modal_escape(active: ActiveModal, lock_esc_blocked: bool) -> ModalEsca
         | ActiveModal::HostKey
         | ActiveModal::PasteConfirm
         | ActiveModal::CommandPalette
-        | ActiveModal::RuntimeHealth => ModalEscapeOutcome::Dismiss,
+        | ActiveModal::RuntimeHealth
+        | ActiveModal::ProfileForm
+        | ActiveModal::DeleteProfileConfirm
+        | ActiveModal::TunnelForm => ModalEscapeOutcome::Dismiss,
     }
 }
 
@@ -90,7 +108,10 @@ pub fn on_modal_enter(active: ActiveModal) -> ModalEnterOutcome {
         | ActiveModal::RuntimeHealth
         | ActiveModal::VaultSetup
         | ActiveModal::ChangeVaultPassword
-        | ActiveModal::LockScreen => ModalEnterOutcome::ConfirmPrimary,
+        | ActiveModal::LockScreen
+        | ActiveModal::ProfileForm
+        | ActiveModal::DeleteProfileConfirm
+        | ActiveModal::TunnelForm => ModalEnterOutcome::ConfirmPrimary,
         ActiveModal::None => ModalEnterOutcome::NoOp,
     }
 }
@@ -146,5 +167,25 @@ mod tests {
             on_modal_enter(ActiveModal::CommandPalette),
             ModalEnterOutcome::ConfirmPrimary
         );
+    }
+
+    #[test]
+    fn profile_form_wins_over_tunnel_form() {
+        let m = resolve_active_modal(ModalStackInputs {
+            profile_form: true,
+            tunnel_form: true,
+            ..Default::default()
+        });
+        assert_eq!(m, ActiveModal::ProfileForm);
+    }
+
+    #[test]
+    fn delete_confirm_wins_over_profile_form() {
+        let m = resolve_active_modal(ModalStackInputs {
+            delete_profile_confirm: true,
+            profile_form: true,
+            ..Default::default()
+        });
+        assert_eq!(m, ActiveModal::DeleteProfileConfirm);
     }
 }

@@ -1,4 +1,4 @@
-//! SFTP side panel (Phase 2 M2.3).
+//! SFTP side panel (Phase 2 M2.3 / U4 browser wiring).
 
 use gpui_kit::component::dock::{BasePanel, Panel, PanelControl, PanelEvent};
 use gpui_kit::component::ActiveTheme as _;
@@ -6,13 +6,22 @@ use gpui_kit::prelude::*;
 use gpui_kit::{div, px, App, Context, EventEmitter, FocusHandle, Focusable, Window};
 
 use super::ui_theme::panel_surface;
-use crate::vm::SftpPanelModel;
+use crate::vm::{SftpBrowserState, SftpPanelModel, SftpPanelPhase};
+
+#[derive(Debug, Clone)]
+pub enum SftpPanelAction {
+    NavigateUp,
+    Refresh,
+    OpenPath(String),
+    UploadRequested,
+    DownloadRequested(String),
+}
 
 pub struct SftpPanel {
     focus: FocusHandle,
     pub model: SftpPanelModel,
-    pub connected: bool,
-    message: String,
+    pub browser: SftpBrowserState,
+    pub pending: Option<SftpPanelAction>,
 }
 
 impl SftpPanel {
@@ -20,19 +29,22 @@ impl SftpPanel {
         Self {
             focus: cx.focus_handle(),
             model: SftpPanelModel::new(),
-            connected: false,
-            message: String::new(),
+            browser: SftpBrowserState::default(),
+            pending: None,
         }
     }
 
     pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
-        self.connected = connected;
+        if connected {
+            self.browser.set_listing("/", self.model.entries.clone());
+        } else {
+            self.browser.set_disconnected();
+        }
         cx.notify();
     }
 
-    pub fn set_message(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
-        self.message = msg.into();
-        cx.notify();
+    pub fn take_action(&mut self) -> Option<SftpPanelAction> {
+        self.pending.take()
     }
 }
 
@@ -60,9 +72,10 @@ impl Focusable for SftpPanel {
 }
 
 impl Render for SftpPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (bg, fg) = panel_surface(cx);
-        if !self.connected {
+        let hint = cx.theme().muted_foreground;
+        if self.browser.phase == SftpPanelPhase::Disconnected {
             return div()
                 .id("sftp-empty")
                 .size_full()
@@ -73,8 +86,22 @@ impl Render for SftpPanel {
                 .flex_col()
                 .gap_2()
                 .child("SFTP")
-                .child("Connect a session with SFTP support, then open a profile from the sidebar.")
-                .child("Transfers and remote file browsing will appear here.");
+                .child(
+                    div()
+                        .text_color(hint)
+                        .child(SftpBrowserState::disconnected_hint()),
+                )
+                .child(
+                    div()
+                        .id("sftp-goto-sessions")
+                        .cursor_pointer()
+                        .text_color(cx.theme().link)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pending = Some(SftpPanelAction::Refresh);
+                            cx.notify();
+                        }))
+                        .child("Refresh after connecting SSH"),
+                );
         }
         div()
             .id("sftp-browser")
@@ -83,12 +110,73 @@ impl Render for SftpPanel {
             .bg(bg)
             .text_color(fg)
             .text_size(px(12.))
-            .child(format!(
-                "{} — {} entries, {} tasks. {}",
-                self.model.cwd,
-                self.model.entries.len(),
-                self.model.tasks.len(),
-                self.message
-            ))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .track_focus(&self.focus)
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("sftp-up")
+                            .cursor_pointer()
+                            .text_color(cx.theme().link)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pending = Some(SftpPanelAction::NavigateUp);
+                                cx.notify();
+                            }))
+                            .child(".."),
+                    )
+                    .child(
+                        div()
+                            .id("sftp-refresh")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pending = Some(SftpPanelAction::Refresh);
+                                cx.notify();
+                            }))
+                            .child("Refresh"),
+                    )
+                    .child(format!("Path: {}", self.browser.cwd)),
+            )
+            .children(self.browser.entries.iter().enumerate().map(|(idx, entry)| {
+                let path = entry.path.clone();
+                let name = entry.name.clone();
+                let is_dir = entry.is_dir;
+                div()
+                    .id(format!("sftp-entry-{idx}"))
+                    .cursor_pointer()
+                    .py(px(1.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if is_dir {
+                            this.pending = Some(SftpPanelAction::OpenPath(path.clone()));
+                        } else {
+                            this.pending = Some(SftpPanelAction::DownloadRequested(path.clone()));
+                        }
+                        cx.notify();
+                    }))
+                    .child(if is_dir {
+                        format!("{name}/")
+                    } else {
+                        format!("{name}  ({})", entry.permissions_display)
+                    })
+            }))
+            .child(
+                div()
+                    .id("sftp-upload")
+                    .cursor_pointer()
+                    .mt_2()
+                    .text_color(cx.theme().link)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending = Some(SftpPanelAction::UploadRequested);
+                        cx.notify();
+                    }))
+                    .child("Upload file…"),
+            )
+            .when(!self.model.tasks.is_empty(), |el| {
+                el.child(format!("Transfers: {} task(s)", self.model.tasks.len()))
+            })
     }
 }

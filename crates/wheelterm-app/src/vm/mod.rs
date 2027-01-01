@@ -16,6 +16,7 @@ mod modal_focus;
 mod paste_confirm;
 mod profile_editor;
 mod session_tree;
+mod sftp_browser;
 mod sftp_panel;
 mod shell_chrome;
 mod shell_layout;
@@ -27,8 +28,10 @@ mod terminal_interaction;
 mod theme_tokens;
 mod transport_connect;
 mod transport_profiles;
+mod tunnel_form;
 mod tunnel_panel;
 mod ui_shell;
+mod unified_profile_form;
 mod vault_gate;
 mod vault_password;
 
@@ -67,6 +70,7 @@ pub use profile_editor::{
     default_ssh_draft, MemorySecretStore, ProfileEditorService, SshAuthMethod, SshProfileDraft,
 };
 pub use session_tree::{SessionTreeModel, SessionTreeNode};
+pub use sftp_browser::{SftpBrowserState, SftpPanelPhase};
 pub use sftp_panel::{SftpPanelModel, TransferDirection, TransferTask, TransferTaskState};
 pub use shell_chrome::{
     clamp_window_size, reset_split_ratio, ActivityRailView, ChromeLayoutState, UiZoomState,
@@ -89,13 +93,21 @@ pub use theme_tokens::{
     ThemeImportError, ThemeLoader, ThemeParseError, ThemeSelection, UiShellTokens, WheelTermTheme,
     WHEELTERM_DARK_ID, WHEELTERM_LIGHT_ID,
 };
-pub use transport_connect::{connect_and_open_terminal, registry_with_transports};
+pub use transport_connect::{
+    connect_and_open_terminal, registry_with_transports, spawn_local_shell_session,
+    spawn_serial_session,
+};
 pub use transport_profiles::{
     local_shell_draft_from_profile, serial_draft_from_profile, LocalShellProfileDraft,
     SerialProfileDraft,
 };
+pub use tunnel_form::TunnelFormModal;
 pub use tunnel_panel::{NewTunnelDraft, TunnelKindDraft, TunnelPanelModel};
 pub use ui_shell::{ShellThemeMode, UiShellConfig};
+pub use unified_profile_form::{
+    DeleteProfileConfirm, FieldErrors, ProfileFormIntent, ProfileProtocol,
+    UnifiedProfileFormFields, UnifiedProfileFormState,
+};
 pub use vault_gate::{
     change_vault_password_validated, create_vault_with_validated_password, LocalVaultChoice,
     VaultGateState, VaultOperationError,

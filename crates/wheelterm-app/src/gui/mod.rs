@@ -9,7 +9,7 @@ mod dock_shell;
 mod lock_screen_ui;
 mod menu_bar;
 mod modals;
-mod profile_form;
+mod profile_modal_ui;
 mod runtime_health_ui;
 mod session_sidebar;
 mod sftp_panel;
@@ -18,8 +18,8 @@ mod split_resize;
 mod ssh_import_modal;
 mod terminal_view;
 mod toolbar;
-mod transport_forms;
 mod tunnel_dock;
+mod tunnel_modal_ui;
 mod ui_theme;
 mod vault_change_password_ui;
 mod vault_setup_ui;
@@ -43,18 +43,18 @@ use gpui_kit::{
 };
 use lock_screen_ui::LockScreenUi;
 use modals::ModalLayer;
-use profile_form::{ProfileFormMode, ProfileFormPanel};
+use profile_modal_ui::ProfileModalUi;
 use session_sidebar::{SessionSidebar, SidebarAction, SidebarContextRequest};
 use sidebar_resize::{sidebar_resize_handle, SidebarDragPayload};
 use split_resize::{split_resize_handle, SplitDragPayload};
 use terminal_view::TerminalContextRequest;
-use transport_forms::{TransportFormKind, TransportFormMode, TransportProfileFormPanel};
 use tunnel_dock::{TunnelDockPanel, TunnelPanelAction};
+use tunnel_modal_ui::TunnelModalUi;
 use uuid::Uuid;
 use vault_change_password_ui::VaultChangePasswordUi;
 use vault_setup_ui::VaultSetupUi;
 use welcome_panel::{WelcomeAction, WelcomePanel};
-use wheelterm_core::{Profile, ProfileId, TransportConfig};
+use wheelterm_core::{Profile, ProfileGroup, ProfileId, TransportConfig};
 use wheelterm_storage::{KeyringSecretStore, ProfileStore, SqliteProfileStore};
 use wheelterm_terminal::TerminalEngine;
 
@@ -65,25 +65,26 @@ use crate::operability::{
 };
 use crate::vm::{
     apply_split_ratio, change_vault_password_validated, clamp_window_size,
-    connect_and_open_terminal, create_vault_with_validated_password, import_theme_file,
-    items_for_surface, layout_split_handles, local_shell_draft_from_profile,
-    modal_blocks_global_shortcuts, on_modal_enter, on_modal_escape, registry_with_transports,
-    reset_split_at_path, resolve_active_modal, serial_draft_from_profile, sidebar_width_after_drag,
-    split_at_path, split_ratio_after_drag, status_bar_center_metrics, status_bar_left_text,
-    truncate_status_end, ActiveModal, ActivityRailView, ChromeLayoutState, CommandPalette,
-    ConnectionFlowController, ContextMenuActionId, ContextMenuSurface, GpuiModifiers,
+    create_vault_with_validated_password, default_ssh_draft, import_theme_file, items_for_surface,
+    layout_split_handles, local_shell_draft_from_profile, modal_blocks_global_shortcuts,
+    on_modal_enter, on_modal_escape, reset_split_at_path, resolve_active_modal,
+    serial_draft_from_profile, sidebar_width_after_drag, split_at_path, split_ratio_after_drag,
+    status_bar_center_metrics, status_bar_left_text, truncate_status_end, ActiveModal,
+    ActivityRailView, ChromeLayoutState, CommandPalette, ConnectionFlowController,
+    ContextMenuActionId, ContextMenuSurface, DeleteProfileConfirm, GpuiModifiers,
     GroupExpansionState, HostKeyConfirmController, HostKeyModal, KeymapAction, KeymapPresetId,
     KeymapRegistry, LayoutRestoreController, LocalVaultChoice, LockScreenConfig,
     LockScreenController, LockUnlockOutcome, ModalEnterOutcome, ModalEscapeOutcome, PaletteAction,
-    PasteConfirmView, ProfileEditorService, ReconnectPolicy, SessionIntent, SessionPlan,
-    SessionTreeModel, SplitAxis, SshAuthMethod, SshConfigImportModel, SshProfileDraft,
-    SyncInputRegistry, TabId, TabRenderCoordinator, ThemeLoader, TunnelPanelModel, UiPreferences,
-    UiZoomState, VaultGateState, VaultOperationError, ACTIVITY_RAIL_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
-    WHEELTERM_DARK_ID, WHEELTERM_LIGHT_ID,
+    PasteConfirmView, ProfileEditorService, ProfileFormIntent, ProfileProtocol, ReconnectPolicy,
+    SessionIntent, SessionPlan, SessionTreeModel, SplitAxis, SshAuthMethod, SshConfigImportModel,
+    SshProfileDraft, SyncInputRegistry, TabId, TabRenderCoordinator, ThemeLoader, TunnelFormModal,
+    TunnelPanelModel, UiPreferences, UiZoomState, UnifiedProfileFormState, VaultGateState,
+    VaultOperationError, ACTIVITY_RAIL_WIDTH_PX, STATUS_BAR_HEIGHT_PX, WHEELTERM_DARK_ID,
+    WHEELTERM_LIGHT_ID,
 };
 use activity_rail::ActivityRail;
 use menu_bar::{InWindowMenuBar, MenuAction};
-use sftp_panel::SftpPanel;
+use sftp_panel::{SftpPanel, SftpPanelAction};
 use toolbar::{MainToolbar, ToolbarAction};
 
 pub use bridge::SessionBridge as Bridge;
@@ -144,11 +145,12 @@ pub struct AppState {
     connection_flow: ConnectionFlowController,
     profile_service: ProfileEditorService<SqliteProfileStore, KeyringSecretStore>,
     profiles: HashMap<ProfileId, Profile>,
+    profile_groups: Vec<ProfileGroup>,
     sidebar: Entity<SessionSidebar>,
     tunnel_panel: Entity<TunnelDockPanel>,
     welcome: Entity<WelcomePanel>,
-    profile_form: Option<Entity<ProfileFormPanel>>,
-    transport_form: Option<Entity<TransportProfileFormPanel>>,
+    profile_modal: Entity<ProfileModalUi>,
+    tunnel_modal: Entity<TunnelModalUi>,
     terminals: HashMap<usize, Entity<TerminalPanel>>,
     tab_slots: HashMap<TabId, usize>,
     sync_input: Arc<Mutex<SyncInputRegistry>>,
@@ -206,6 +208,8 @@ impl AppState {
         let sidebar = cx.new(|cx| SessionSidebar::new(window, cx));
         let tunnel_panel = cx.new(|cx| TunnelDockPanel::new(window, cx));
         let sftp_panel = cx.new(|cx| SftpPanel::new(window, cx));
+        let profile_modal = cx.new(|cx| ProfileModalUi::new(window, cx));
+        let tunnel_modal = cx.new(|cx| TunnelModalUi::new(window, cx));
         let welcome = cx.new(|cx| WelcomePanel::new(cx));
 
         let log_path = paths.default_session_log_path();
@@ -284,8 +288,9 @@ impl AppState {
             sidebar,
             tunnel_panel,
             welcome,
-            profile_form: None,
-            transport_form: None,
+            profile_groups: Vec::new(),
+            profile_modal,
+            tunnel_modal,
             terminals: HashMap::new(),
             tab_slots: HashMap::new(),
             sync_input: Arc::new(Mutex::new(SyncInputRegistry::default())),
@@ -332,35 +337,16 @@ impl AppState {
 
     fn main_column_layout(&self, cx: &App) -> DockLayout {
         let span = 900.0_f32;
-        let mut base = dock_shell::main_column_from_layout(
+        dock_shell::main_column_from_layout(
             &self.connection_flow.dock,
             &self.terminals,
             &self.welcome,
             span,
             cx,
-        );
-        if let Some(form) = &self.profile_form {
-            base = DockLayout::tabs()
-                .active_index(1)
-                .panel_view(panel_handle(self.welcome.clone()), cx)
-                .panel_view(panel_handle(form.clone()), cx);
-        }
-        if let Some(form) = &self.transport_form {
-            base = DockLayout::tabs()
-                .active_index(1)
-                .panel_view(panel_handle(self.welcome.clone()), cx)
-                .panel_view(panel_handle(form.clone()), cx);
-        }
-        base
+        )
     }
 
     fn main_dock_active_index(&self) -> usize {
-        if self.profile_form.is_some() {
-            return 1;
-        }
-        if self.transport_form.is_some() {
-            return 1 + usize::from(self.profile_form.is_some());
-        }
         if self.terminals.is_empty() {
             return 0;
         }
@@ -388,14 +374,10 @@ impl AppState {
         };
         match action {
             WelcomeAction::NewSshProfile => {
-                self.show_profile_form(ProfileFormMode::Create, window, cx);
+                self.open_profile_modal(ProfileProtocol::Ssh, window, cx);
             }
             WelcomeAction::NewLocalShellProfile => {
-                self.show_transport_form(
-                    TransportFormMode::Create(TransportFormKind::LocalShell),
-                    window,
-                    cx,
-                );
+                self.open_profile_modal(ProfileProtocol::LocalShell, window, cx);
             }
             WelcomeAction::ImportSshConfig => {
                 self.handle_palette_action(PaletteAction::ImportSshConfig, window, cx);
@@ -425,6 +407,7 @@ impl AppState {
         };
         match rt.block_on(self.profile_service.load_tree_source()) {
             Ok((groups, profiles)) => {
+                self.profile_groups = groups.clone();
                 self.profiles = profiles.iter().map(|p| (p.id, p.clone())).collect();
                 let tree = SessionTreeModel::rebuild(&groups, &profiles);
                 self.sidebar.update(cx, |s, _| s.set_tree(tree));
@@ -706,21 +689,13 @@ impl AppState {
         let surface = self.context_menu.take().map(|m| m.surface);
         match action {
             ContextMenuActionId::BlankNewSsh => {
-                self.show_profile_form(ProfileFormMode::Create, window, cx);
+                self.open_profile_modal(ProfileProtocol::Ssh, window, cx);
             }
             ContextMenuActionId::BlankNewSerial => {
-                self.show_transport_form(
-                    TransportFormMode::Create(TransportFormKind::Serial),
-                    window,
-                    cx,
-                );
+                self.open_profile_modal(ProfileProtocol::Serial, window, cx);
             }
             ContextMenuActionId::BlankNewLocalShell => {
-                self.show_transport_form(
-                    TransportFormMode::Create(TransportFormKind::LocalShell),
-                    window,
-                    cx,
-                );
+                self.open_profile_modal(ProfileProtocol::LocalShell, window, cx);
             }
             ContextMenuActionId::BlankExpandAll => {
                 self.sidebar.update(cx, |s, _| s.filter_mut().expand_all());
@@ -755,34 +730,7 @@ impl AppState {
             }
             ContextMenuActionId::SessionEdit => {
                 if let Some(ContextMenuSurface::SessionProfile { profile_id }) = surface {
-                    if let Some(profile) = self.profiles.get(&profile_id) {
-                        match profile.transport {
-                            TransportConfig::Ssh(_) => {
-                                self.show_profile_form(
-                                    ProfileFormMode::Edit(profile_id),
-                                    window,
-                                    cx,
-                                );
-                            }
-                            TransportConfig::Serial(_) => {
-                                self.show_transport_form(
-                                    TransportFormMode::Edit(profile_id, TransportFormKind::Serial),
-                                    window,
-                                    cx,
-                                );
-                            }
-                            TransportConfig::LocalShell(_) => {
-                                self.show_transport_form(
-                                    TransportFormMode::Edit(
-                                        profile_id,
-                                        TransportFormKind::LocalShell,
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }
-                    }
+                    self.open_profile_edit(profile_id, window, cx);
                 }
             }
             ContextMenuActionId::SessionDuplicate => {
@@ -792,9 +740,7 @@ impl AppState {
             }
             ContextMenuActionId::SessionDelete => {
                 if let Some(ContextMenuSurface::SessionProfile { profile_id }) = surface {
-                    let rt = tokio::runtime::Runtime::new().unwrap();
-                    let _ = rt.block_on(self.profile_service.delete_profile(profile_id));
-                    self.reload_profiles(window, cx);
+                    self.prompt_delete_profile(profile_id, cx);
                 }
             }
             ContextMenuActionId::GroupExpand => {
@@ -811,7 +757,7 @@ impl AppState {
             }
             ContextMenuActionId::GroupNewSsh => {
                 if let Some(ContextMenuSurface::SessionGroup { group_id }) = surface {
-                    self.show_profile_form(ProfileFormMode::Create, window, cx);
+                    self.open_profile_modal(ProfileProtocol::Ssh, window, cx);
                     self.status = format!("Creating SSH profile in group {group_id}");
                 }
             }
@@ -931,7 +877,7 @@ impl AppState {
                 SidebarAction::DuplicateProfile(id) => self.duplicate_profile(id, window, cx),
                 SidebarAction::NewProfileInGroup(gid) => {
                     self.status = format!("New SSH in group {gid} — open profile form");
-                    self.show_profile_form(ProfileFormMode::Create, window, cx);
+                    self.open_profile_modal(ProfileProtocol::Ssh, window, cx);
                 }
                 SidebarAction::ExpandAllGroups => {
                     self.sidebar.update(cx, |s, _| s.filter_mut().expand_all());
@@ -951,50 +897,16 @@ impl AppState {
                     self.open_multiplex(id, window, cx);
                 }
                 SidebarAction::NewProfile => {
-                    self.show_profile_form(ProfileFormMode::Create, window, cx)
+                    self.open_profile_modal(ProfileProtocol::Ssh, window, cx)
                 }
                 SidebarAction::NewSerialProfile => {
-                    self.show_transport_form(
-                        TransportFormMode::Create(TransportFormKind::Serial),
-                        window,
-                        cx,
-                    );
+                    self.open_profile_modal(ProfileProtocol::Serial, window, cx);
                 }
                 SidebarAction::NewLocalShellProfile => {
-                    self.show_transport_form(
-                        TransportFormMode::Create(TransportFormKind::LocalShell),
-                        window,
-                        cx,
-                    );
+                    self.open_profile_modal(ProfileProtocol::LocalShell, window, cx);
                 }
-                SidebarAction::EditProfile(id) => {
-                    if let Some(profile) = self.profiles.get(&id) {
-                        match profile.transport {
-                            TransportConfig::Ssh(_) => {
-                                self.show_profile_form(ProfileFormMode::Edit(id), window, cx);
-                            }
-                            TransportConfig::Serial(_) => {
-                                self.show_transport_form(
-                                    TransportFormMode::Edit(id, TransportFormKind::Serial),
-                                    window,
-                                    cx,
-                                );
-                            }
-                            TransportConfig::LocalShell(_) => {
-                                self.show_transport_form(
-                                    TransportFormMode::Edit(id, TransportFormKind::LocalShell),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }
-                    }
-                }
-                SidebarAction::DeleteProfile(id) => {
-                    let rt = tokio::runtime::Runtime::new().unwrap();
-                    let _ = rt.block_on(self.profile_service.delete_profile(id));
-                    self.reload_profiles(window, cx);
-                }
+                SidebarAction::EditProfile(id) => self.open_profile_edit(id, window, cx),
+                SidebarAction::DeleteProfile(id) => self.prompt_delete_profile(id, cx),
             }
         }
     }
@@ -1058,19 +970,7 @@ impl AppState {
                     }
                     TransportConfig::Serial(_) | TransportConfig::LocalShell(_) => {
                         if matches!(plan, SessionPlan::ConnectAndOpenTab { .. }) {
-                            let rt = tokio::runtime::Runtime::new().unwrap();
-                            let registry = registry_with_transports();
-                            match rt.block_on(connect_and_open_terminal(&registry, &resolved)) {
-                                Ok(_) => {
-                                    self.connection_flow
-                                        .dock
-                                        .register_connection(profile_id, Uuid::new_v4());
-                                    self.status = format!("Connected {title}");
-                                }
-                                Err(err) => {
-                                    self.status = format!("Connect failed: {err}");
-                                }
-                            }
+                            self.bridge.connect_profile(resolved, profile_id, slot);
                         } else {
                             self.status =
                                 "Multiplexed shells are only supported for SSH profiles".into();
@@ -1289,6 +1189,7 @@ impl AppState {
 
     fn modal_stack_inputs(&self, cx: &App) -> crate::vm::ModalStackInputs {
         let change_password_open = self.change_password_ui.read(cx).open;
+        let profile_modal_ui = self.profile_modal.read(cx);
         ui_theme::modal_stack_inputs_from_app(
             self.vault_gate.vault_setup_visible(),
             self.lock_screen.is_locked() || self.vault_startup_unlock_pending(),
@@ -1298,6 +1199,16 @@ impl AppState {
             matches!(self.modals.paste, PasteConfirmView::Pending { .. }),
             self.command_palette.open,
             self.health_modal_open,
+            profile_modal_ui.form.as_ref().is_some_and(|f| f.visible),
+            profile_modal_ui
+                .delete_confirm
+                .as_ref()
+                .is_some_and(|d| d.visible),
+            self.tunnel_modal
+                .read(cx)
+                .modal
+                .as_ref()
+                .is_some_and(|m| m.visible),
         )
     }
 
@@ -1459,7 +1370,7 @@ impl AppState {
                 }
             }
             PaletteAction::NewSession => {
-                self.show_profile_form(ProfileFormMode::Create, window, cx);
+                self.open_profile_modal(ProfileProtocol::Ssh, window, cx);
             }
             PaletteAction::SwitchSession => {
                 self.command_palette.open = true;
@@ -1515,176 +1426,323 @@ impl AppState {
         );
     }
 
-    fn show_profile_form(
+    fn group_label(&self, group_id: Option<Uuid>) -> String {
+        group_id
+            .and_then(|gid| {
+                self.profile_groups
+                    .iter()
+                    .find(|g| g.id == gid)
+                    .map(|g| g.name.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    fn resolve_group_id(&mut self, group_name: &str) -> Option<Uuid> {
+        let name = group_name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(g) = self.profile_groups.iter().find(|g| g.name == name) {
+            return Some(g.id);
+        }
+        let group = ProfileGroup {
+            id: Uuid::new_v4(),
+            name: name.to_string(),
+            parent_id: None,
+            default_profile_id: None,
+        };
+        let rt = tokio::runtime::Runtime::new().ok()?;
+        if rt
+            .block_on(self.profile_service.profiles.save_group(&group))
+            .is_ok()
+        {
+            self.profile_groups.push(group.clone());
+            Some(group.id)
+        } else {
+            None
+        }
+    }
+
+    fn open_profile_modal(
         &mut self,
-        mode: ProfileFormMode,
+        protocol: ProfileProtocol,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let form = cx.new(|cx| ProfileFormPanel::new(mode, window, cx));
-        if let ProfileFormMode::Edit(id) = mode {
-            if let Some(profile) = self.profiles.get(&id) {
-                if let TransportConfig::Ssh(ssh) = &profile.transport {
-                    let draft = SshProfileDraft {
-                        name: profile.name.clone(),
-                        group_id: profile.group_id,
-                        host: ssh.host.clone(),
-                        port: ssh.port,
-                        username: ssh.username.clone(),
-                        auth_method: if ssh.use_ssh_agent {
-                            SshAuthMethod::SshAgent
-                        } else if ssh.private_key_path.is_some() {
-                            SshAuthMethod::PrivateKey
-                        } else {
-                            SshAuthMethod::Password
-                        },
-                        private_key_path: ssh.private_key_path.clone(),
-                        agent_forwarding: ssh.agent_forwarding,
-                        use_ssh_agent: ssh.use_ssh_agent,
-                        proxy_jump: ssh.proxy_jump.clone(),
-                        ..Default::default()
-                    };
-                    form.update(cx, |f, cx| f.load_draft(draft, cx));
+        let form = UnifiedProfileFormState::open_create(protocol);
+        self.profile_modal
+            .update(cx, |ui, cx| ui.open_form(form, window, cx));
+        cx.notify();
+    }
+
+    fn open_profile_edit(&mut self, id: ProfileId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = self.profiles.get(&id).cloned() else {
+            return;
+        };
+        let protocol = UnifiedProfileFormState::protocol_from_transport(&profile.transport);
+        let mut form = UnifiedProfileFormState::open_edit(protocol, id);
+        let group_label = self.group_label(profile.group_id);
+        match &profile.transport {
+            TransportConfig::Ssh(ssh) => {
+                let draft = SshProfileDraft {
+                    name: profile.name.clone(),
+                    group_id: profile.group_id,
+                    host: ssh.host.clone(),
+                    port: ssh.port,
+                    username: ssh.username.clone(),
+                    auth_method: if ssh.use_ssh_agent {
+                        SshAuthMethod::SshAgent
+                    } else if ssh.private_key_path.is_some() {
+                        SshAuthMethod::PrivateKey
+                    } else {
+                        SshAuthMethod::Password
+                    },
+                    private_key_path: ssh.private_key_path.clone(),
+                    agent_forwarding: ssh.agent_forwarding,
+                    use_ssh_agent: ssh.use_ssh_agent,
+                    proxy_jump: ssh.proxy_jump.clone(),
+                    ..default_ssh_draft()
+                };
+                form.load_from_ssh(draft, &group_label);
+            }
+            TransportConfig::Serial(_) => {
+                if let Ok(draft) = serial_draft_from_profile(&profile) {
+                    form.load_from_serial(draft, &group_label);
+                }
+            }
+            TransportConfig::LocalShell(_) => {
+                if let Ok(draft) = local_shell_draft_from_profile(&profile) {
+                    form.load_from_local_shell(draft, &group_label);
                 }
             }
         }
-        self.profile_form = Some(form.clone());
-        self.apply_dock_layout(window, cx);
+        self.profile_modal
+            .update(cx, |ui, cx| ui.open_form(form, window, cx));
+        cx.notify();
     }
 
-    fn show_transport_form(
-        &mut self,
-        mode: TransportFormMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let form = cx.new(|cx| TransportProfileFormPanel::new(mode, window, cx));
-        if let TransportFormMode::Edit(id, kind) = mode {
-            if let Some(profile) = self.profiles.get(&id) {
-                form.update(cx, |f, _| match kind {
-                    TransportFormKind::Serial => {
-                        if let Ok(draft) = serial_draft_from_profile(profile) {
-                            f.serial_draft = draft;
-                        }
-                    }
-                    TransportFormKind::LocalShell => {
-                        if let Ok(draft) = local_shell_draft_from_profile(profile) {
-                            f.local_draft = draft;
-                        }
-                    }
+    fn prompt_delete_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        let name = self
+            .profiles
+            .get(&id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "profile".into());
+        self.profile_modal.update(cx, |ui, _| {
+            ui.delete_confirm = Some(DeleteProfileConfirm::open(id, name));
+            ui.form = None;
+        });
+        cx.notify();
+    }
+
+    fn close_profile_modals(&mut self, cx: &mut Context<Self>) {
+        self.profile_modal.update(cx, |ui, _| {
+            ui.form = None;
+            ui.delete_confirm = None;
+            ui.save_pending = false;
+            ui.cancel_pending = false;
+            ui.delete_confirm_pending = false;
+            ui.delete_cancel_pending = false;
+        });
+    }
+
+    fn poll_profile_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (save, cancel, del_ok, del_cancel) = self.profile_modal.update(cx, |ui, cx| {
+            ui.sync_from_inputs(cx);
+            (
+                ui.save_pending,
+                ui.cancel_pending,
+                ui.delete_confirm_pending,
+                ui.delete_cancel_pending,
+            )
+        });
+        if cancel || del_cancel {
+            self.close_profile_modals(cx);
+            cx.notify();
+            return;
+        }
+        if del_ok {
+            if let Some(del) = self
+                .profile_modal
+                .read(cx)
+                .delete_confirm
+                .as_ref()
+                .map(|d| d.profile_id)
+            {
+                let rt = tokio::runtime::Runtime::new().unwrap();
+                let _ = rt.block_on(self.profile_service.delete_profile(del));
+                self.close_profile_modals(cx);
+                self.reload_profiles(window, cx);
+                self.status = "Profile deleted".into();
+            }
+            cx.notify();
+            return;
+        }
+        if !save {
+            return;
+        }
+        self.profile_modal
+            .update(cx, |ui, _| ui.save_pending = false);
+        let mut form = match self.profile_modal.read(cx).form.clone() {
+            Some(f) => f,
+            None => return,
+        };
+        if !form.validate() {
+            self.profile_modal.update(cx, |ui, cx| {
+                ui.form = Some(form);
+                cx.notify();
+            });
+            return;
+        }
+        let group_id = self.resolve_group_id(&form.fields.group_name);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let existing = match form.intent {
+            ProfileFormIntent::Edit(id) => Some(id),
+            ProfileFormIntent::Create { .. } => None,
+        };
+        let result = match form.fields.protocol {
+            ProfileProtocol::Ssh => form.to_ssh_draft(group_id).and_then(|draft| {
+                rt.block_on(self.profile_service.save_ssh_profile(existing, &draft))
+            }),
+            ProfileProtocol::Serial => form.to_serial_draft(group_id).and_then(|draft| {
+                rt.block_on(self.profile_service.save_serial_profile(existing, &draft))
+            }),
+            ProfileProtocol::LocalShell => form.to_local_shell_draft(group_id).and_then(|draft| {
+                rt.block_on(
+                    self.profile_service
+                        .save_local_shell_profile(existing, &draft),
+                )
+            }),
+        };
+        match result {
+            Ok(profile) => {
+                self.profiles.insert(profile.id, profile);
+                self.close_profile_modals(cx);
+                self.reload_profiles(window, cx);
+                self.status = "Profile saved".into();
+            }
+            Err(err) => {
+                form.errors.general = Some(err.to_string());
+                self.profile_modal.update(cx, |ui, cx| {
+                    ui.form = Some(form);
+                    cx.notify();
                 });
             }
         }
-        self.transport_form = Some(form.clone());
-        self.profile_form = None;
-        self.apply_dock_layout(window, cx);
+        cx.notify();
     }
 
-    fn poll_transport_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form_ent) = self.transport_form.clone() else {
+    fn open_tunnel_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tunnel_modal.update(cx, |ui, cx| {
+            ui.open(TunnelFormModal::open(), window, cx);
+        });
+        cx.notify();
+    }
+
+    fn poll_sftp_panel(&mut self, cx: &mut Context<Self>) {
+        let action = self.sftp_panel.update(cx, |p, cx| p.take_action());
+        let Some(action) = action else {
             return;
         };
-        let (save, cancel, mode, serial, local) = form_ent.update(cx, |f, cx| {
-            f.sync_from_inputs(cx);
-            (
-                f.save_requested,
-                f.cancel_requested,
-                f.mode,
-                f.serial_draft.clone(),
-                f.local_draft.clone(),
-            )
+        match action {
+            SftpPanelAction::NavigateUp => {
+                self.sftp_panel.update(cx, |p, cx| {
+                    if p.browser.navigate_up() {
+                        p.model.cwd = p.browser.cwd.clone();
+                    }
+                    cx.notify();
+                });
+                self.status = "SFTP: parent directory".into();
+            }
+            SftpPanelAction::Refresh => {
+                self.status = "SFTP: refresh requested (requires active SSH SFTP channel)".into();
+            }
+            SftpPanelAction::OpenPath(path) => {
+                let path_msg = path.clone();
+                self.sftp_panel.update(cx, |p, cx| {
+                    p.browser.cwd = path.clone();
+                    p.model.cwd = path;
+                    cx.notify();
+                });
+                self.status = format!("SFTP: open {path_msg}");
+            }
+            SftpPanelAction::UploadRequested => {
+                self.status =
+                    "SFTP: choose a local file to upload (wire-up via file picker)".into();
+            }
+            SftpPanelAction::DownloadRequested(path) => {
+                self.status = format!("SFTP: download {path} queued");
+            }
+        }
+        cx.notify();
+    }
+
+    fn poll_tunnel_modal(&mut self, cx: &mut Context<Self>) {
+        let (save, cancel) = self.tunnel_modal.update(cx, |ui, cx| {
+            ui.sync_from_inputs(cx);
+            (ui.save_pending, ui.cancel_pending)
         });
         if cancel {
-            self.transport_form = None;
-            self.apply_dock_layout(window, cx);
+            self.tunnel_modal.update(cx, |ui, _| {
+                ui.modal = None;
+                ui.cancel_pending = false;
+            });
             cx.notify();
             return;
         }
-        if save {
-            let rt = tokio::runtime::Runtime::new().unwrap();
-            let existing = match mode {
-                TransportFormMode::Edit(id, _) => Some(id),
-                TransportFormMode::Create(_) => None,
-            };
-            let result = match mode {
-                TransportFormMode::Create(TransportFormKind::Serial)
-                | TransportFormMode::Edit(_, TransportFormKind::Serial) => {
-                    rt.block_on(self.profile_service.save_serial_profile(existing, &serial))
-                }
-                TransportFormMode::Create(TransportFormKind::LocalShell)
-                | TransportFormMode::Edit(_, TransportFormKind::LocalShell) => rt.block_on(
-                    self.profile_service
-                        .save_local_shell_profile(existing, &local),
-                ),
-            };
-            match result {
-                Ok(profile) => {
-                    self.profiles.insert(profile.id, profile);
-                    self.transport_form = None;
-                    self.reload_profiles(window, cx);
-                    self.apply_dock_layout(window, cx);
-                }
-                Err(err) => {
-                    form_ent.update(cx, |f, cx| {
-                        f.set_message(err.to_string(), cx);
-                        f.save_requested = false;
-                    });
-                }
-            }
-            cx.notify();
+        if !save {
+            return;
         }
-    }
-
-    fn poll_profile_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form_ent) = self.profile_form.clone() else {
+        self.tunnel_modal
+            .update(cx, |ui, _| ui.save_pending = false);
+        let Some(mut modal) = self.tunnel_modal.read(cx).modal.clone() else {
             return;
         };
-        let (save, cancel, mode, draft) = form_ent.update(cx, |f, cx| {
-            f.sync_from_inputs(cx);
-            (
-                f.save_requested,
-                f.cancel_requested,
-                f.mode,
-                f.draft.clone(),
-            )
-        });
-        if cancel {
-            self.profile_form = None;
-            self.apply_dock_layout(window, cx);
-            cx.notify();
+        if !modal.validate() {
+            self.tunnel_modal.update(cx, |ui, cx| {
+                ui.modal = Some(modal);
+                cx.notify();
+            });
             return;
         }
-        if save {
-            let rt = tokio::runtime::Runtime::new().unwrap();
-            let existing = match mode {
-                ProfileFormMode::Edit(id) => Some(id),
-                ProfileFormMode::Create => None,
-            };
-            match rt.block_on(self.profile_service.save_ssh_profile(existing, &draft)) {
-                Ok(profile) => {
-                    self.profiles.insert(profile.id, profile);
-                    self.profile_form = None;
-                    self.reload_profiles(window, cx);
-                    self.apply_dock_layout(window, cx);
+        let Some(profile_id) = self.active_profile else {
+            modal.errors.general = Some("Connect an SSH session first".into());
+            self.tunnel_modal.update(cx, |ui, cx| {
+                ui.modal = Some(modal);
+                cx.notify();
+            });
+            return;
+        };
+        match modal.to_draft() {
+            Ok(draft) => {
+                if let Ok(rule) = draft.validate_and_build() {
+                    self.bridge.open_tunnel(profile_id, rule);
+                    self.status = "Tunnel starting".into();
                 }
-                Err(err) => {
-                    form_ent.update(cx, |f, cx| {
-                        f.set_message(err.to_string(), cx);
-                        f.save_requested = false;
-                    });
-                }
+                self.tunnel_modal.update(cx, |ui, _| ui.modal = None);
             }
-            cx.notify();
+            Err(err) => {
+                modal.errors.general = Some(err.to_string());
+                self.tunnel_modal.update(cx, |ui, cx| {
+                    ui.modal = Some(modal);
+                    cx.notify();
+                });
+            }
         }
+        cx.notify();
     }
 
-    fn poll_tunnel_panel(&mut self, cx: &mut Context<Self>) {
+    fn poll_tunnel_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let action = self.tunnel_panel.update(cx, |p, _| p.take_action());
+        if let Some(TunnelPanelAction::ShowCreateModal) = action {
+            self.open_tunnel_modal(window, cx);
+            return;
+        }
         let Some(profile_id) = self.active_profile else {
             return;
         };
         if let Some(action) = action {
             match action {
+                TunnelPanelAction::ShowCreateModal => {}
                 TunnelPanelAction::Refresh => self.bridge.refresh_tunnels(profile_id),
                 TunnelPanelAction::Open(draft) => {
                     if let Ok(rule) = draft.validate_and_build() {
@@ -1777,14 +1835,10 @@ impl AppState {
                 return;
             }
             KeymapAction::NewSshSession => {
-                self.show_profile_form(ProfileFormMode::Create, window, cx);
+                self.open_profile_modal(ProfileProtocol::Ssh, window, cx);
             }
             KeymapAction::NewLocalShell => {
-                self.show_transport_form(
-                    TransportFormMode::Create(TransportFormKind::LocalShell),
-                    window,
-                    cx,
-                );
+                self.open_profile_modal(ProfileProtocol::LocalShell, window, cx);
             }
             KeymapAction::FindInTerminal => {
                 self.toggle_focused_terminal_search(cx);
@@ -1842,11 +1896,7 @@ impl AppState {
                 self.dispatch_keymap_action(KeymapAction::ZoomReset, window, cx)
             }
             MenuAction::NewSerialProfile => {
-                self.show_transport_form(
-                    TransportFormMode::Create(TransportFormKind::Serial),
-                    window,
-                    cx,
-                );
+                self.open_profile_modal(ProfileProtocol::Serial, window, cx);
             }
             MenuAction::FindInTerminal => {
                 self.dispatch_keymap_action(KeymapAction::FindInTerminal, window, cx);
@@ -2015,6 +2065,11 @@ impl AppState {
             ActiveModal::ChangeVaultPassword => {
                 self.change_password_ui.update(cx, |ui, _| ui.close_modal());
             }
+            ActiveModal::ProfileForm | ActiveModal::TunnelForm => {
+                self.close_profile_modals(cx);
+                self.tunnel_modal.update(cx, |ui, _| ui.modal = None);
+            }
+            ActiveModal::DeleteProfileConfirm => self.close_profile_modals(cx),
             ActiveModal::VaultSetup | ActiveModal::LockScreen | ActiveModal::None => {}
         }
         cx.notify();
@@ -2041,6 +2096,20 @@ impl AppState {
                 });
             }
             ActiveModal::LockScreen => self.attempt_unlock(window, cx),
+            ActiveModal::ProfileForm => {
+                self.profile_modal
+                    .update(cx, |ui, _| ui.save_pending = true);
+                self.poll_profile_modal(window, cx);
+            }
+            ActiveModal::DeleteProfileConfirm => {
+                self.profile_modal
+                    .update(cx, |ui, _| ui.delete_confirm_pending = true);
+                self.poll_profile_modal(window, cx);
+            }
+            ActiveModal::TunnelForm => {
+                self.tunnel_modal.update(cx, |ui, _| ui.save_pending = true);
+                self.poll_tunnel_modal(cx);
+            }
             ActiveModal::VaultSetup | ActiveModal::None => {}
         }
         cx.notify();
@@ -2346,9 +2415,10 @@ impl Render for AppState {
         }
         self.poll_sidebar(window, cx);
         self.poll_welcome(window, cx);
-        self.poll_profile_form(window, cx);
-        self.poll_transport_form(window, cx);
-        self.poll_tunnel_panel(cx);
+        self.poll_profile_modal(window, cx);
+        self.poll_tunnel_modal(cx);
+        self.poll_sftp_panel(cx);
+        self.poll_tunnel_panel(window, cx);
         self.poll_tunnel_context(cx);
         self.poll_terminals(window, cx);
         self.sync_paste_modal(cx);
@@ -2691,6 +2761,18 @@ impl Render for AppState {
             .when_some(lock_overlay, |el, overlay| el.child(overlay))
             .when_some(change_password_modal, |el, m| el.child(m))
             .when_some(health_modal, |el, m| el.child(m))
+            .when_some(
+                ProfileModalUi::render_delete_overlay(&self.profile_modal, cx),
+                |el, m| el.child(m),
+            )
+            .when_some(
+                ProfileModalUi::render_form_overlay(&self.profile_modal, cx),
+                |el, m| el.child(m),
+            )
+            .when_some(
+                TunnelModalUi::render_overlay(&self.tunnel_modal, cx),
+                |el, m| el.child(m),
+            )
             .when_some(
                 render_context_menu(
                     self.context_menu.as_ref(),

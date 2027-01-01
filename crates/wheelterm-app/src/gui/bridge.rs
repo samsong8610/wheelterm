@@ -9,11 +9,15 @@ use crossbeam_channel::{bounded, Receiver, Sender};
 use gpui_kit::AsyncApp;
 use parking_lot::Mutex as PMutex;
 use tokio::runtime::Runtime;
-use wheelterm_core::{CoreError, Profile, ProfileId, TunnelRule, TunnelSnapshot};
+use wheelterm_core::{
+    CoreError, Profile, ProfileId, TerminalSession, TransportConfig, TunnelRule, TunnelSnapshot,
+};
 use wheelterm_terminal::{AlacrittyTerminalEngine, TerminalEngine, TerminalSize};
+use wheelterm_transport_local::LocalShellSession;
+use wheelterm_transport_serial::SerialTerminalSession;
 use wheelterm_transport_ssh::{KnownHostsPolicy, SshConnection, SshShellSession};
 
-use crate::vm::ApprovedFingerprintVerifier;
+use crate::vm::{spawn_local_shell_session, spawn_serial_session, ApprovedFingerprintVerifier};
 
 const EVENT_CAP: usize = 4096;
 const COALESCE_MS: u64 = 12;
@@ -103,6 +107,45 @@ enum WorkerCmd {
 struct LiveConnection {
     conn: Arc<SshConnection>,
     shells: HashMap<usize, SshShellSession>,
+}
+
+enum NativeSlot {
+    Local(LocalShellSession),
+    Serial(SerialTerminalSession),
+}
+
+impl NativeSlot {
+    async fn recv_output(&mut self) -> Option<Vec<u8>> {
+        match self {
+            NativeSlot::Local(s) => s.recv_output().await,
+            NativeSlot::Serial(s) => s.recv_output().await,
+        }
+    }
+
+    async fn write(&self, data: &[u8]) -> wheelterm_core::CoreResult<()> {
+        match self {
+            NativeSlot::Local(s) => s.write(data).await,
+            NativeSlot::Serial(s) => s.write(data).await,
+        }
+    }
+
+    async fn resize(&self, cols: u16, rows: u16) -> wheelterm_core::CoreResult<()> {
+        match self {
+            NativeSlot::Local(s) => s.resize(cols, rows).await,
+            NativeSlot::Serial(s) => s.resize(cols, rows).await,
+        }
+    }
+
+    async fn kill(self) {
+        match self {
+            NativeSlot::Local(s) => {
+                let _ = s.kill().await;
+            }
+            NativeSlot::Serial(s) => {
+                let _ = s.kill().await;
+            }
+        }
+    }
 }
 
 pub struct SessionBridge {
@@ -235,6 +278,7 @@ fn worker_main(
     let rt = Runtime::new().expect("tokio runtime");
     rt.block_on(async move {
         let mut connections: HashMap<ProfileId, LiveConnection> = HashMap::new();
+        let mut native_slots: HashMap<usize, NativeSlot> = HashMap::new();
         let mut slot_owner: HashMap<usize, ProfileId> = HashMap::new();
         let mut engines: HashMap<usize, AlacrittyTerminalEngine> = HashMap::new();
 
@@ -246,6 +290,21 @@ fn worker_main(
                     profile_id,
                     slot,
                 } => {
+                    match &profile.transport {
+                        TransportConfig::LocalShell(_) | TransportConfig::Serial(_) => {
+                            connect_native_transport(
+                                &profile,
+                                profile_id,
+                                slot,
+                                &mut native_slots,
+                                &mut slot_owner,
+                                &ui_tx,
+                            )
+                            .await;
+                            continue;
+                        }
+                        TransportConfig::Ssh(_) => {}
+                    }
                     if connections.contains_key(&profile_id) {
                         open_shell(&mut connections, &mut slot_owner, &ui_tx, profile_id, slot)
                             .await;
@@ -292,7 +351,12 @@ fn worker_main(
                 WorkerCmd::CloseSlot { profile_id, slot } => {
                     slot_owner.remove(&slot);
                     engines.remove(&slot);
-                    if let Some(live) = connections.get_mut(&profile_id) {
+                    if let Some(native) = native_slots.remove(&slot) {
+                        native.kill().await;
+                        if !slot_owner.values().any(|p| *p == profile_id) {
+                            let _ = ui_tx.send(UiSessionEvent::Disconnected { profile_id });
+                        }
+                    } else if let Some(live) = connections.get_mut(&profile_id) {
                         if let Some(shell) = live.shells.remove(&slot) {
                             shell.close();
                         }
@@ -304,7 +368,9 @@ fn worker_main(
                     }
                 }
                 WorkerCmd::Write { slot, data } => {
-                    if let Some(profile_id) = slot_owner.get(&slot) {
+                    if let Some(native) = native_slots.get(&slot) {
+                        let _ = native.write(&data).await;
+                    } else if let Some(profile_id) = slot_owner.get(&slot) {
                         if let Some(live) = connections.get(profile_id) {
                             if let Some(shell) = live.shells.get(&slot) {
                                 let _ = shell.write(&data).await;
@@ -313,7 +379,9 @@ fn worker_main(
                     }
                 }
                 WorkerCmd::Resize { slot, cols, rows } => {
-                    if let Some(profile_id) = slot_owner.get(&slot) {
+                    if let Some(native) = native_slots.get(&slot) {
+                        let _ = native.resize(cols, rows).await;
+                    } else if let Some(profile_id) = slot_owner.get(&slot) {
                         if let Some(live) = connections.get(profile_id) {
                             if let Some(shell) = live.shells.get(&slot) {
                                 let _ = shell.resize(cols, rows).await;
@@ -357,9 +425,46 @@ fn worker_main(
                 }
             }
 
-            pump_outputs(&mut connections, &slot_owner, &mut engines, &ui_tx).await;
+            pump_outputs(
+                &mut connections,
+                &mut native_slots,
+                &slot_owner,
+                &mut engines,
+                &ui_tx,
+            )
+            .await;
         }
     });
+}
+
+async fn connect_native_transport(
+    profile: &Profile,
+    profile_id: ProfileId,
+    slot: usize,
+    native_slots: &mut HashMap<usize, NativeSlot>,
+    slot_owner: &mut HashMap<usize, ProfileId>,
+    ui_tx: &Sender<UiSessionEvent>,
+) {
+    let result = match &profile.transport {
+        TransportConfig::LocalShell(_) => spawn_local_shell_session(profile)
+            .await
+            .map(NativeSlot::Local),
+        TransportConfig::Serial(_) => spawn_serial_session(profile).await.map(NativeSlot::Serial),
+        _ => Err(CoreError::Transport("unsupported native transport".into())),
+    };
+    match result {
+        Ok(native) => {
+            native_slots.insert(slot, native);
+            slot_owner.insert(slot, profile_id);
+            let _ = ui_tx.send(UiSessionEvent::Connected { profile_id });
+            let _ = ui_tx.send(UiSessionEvent::ShellReady { profile_id, slot });
+        }
+        Err(err) => {
+            let _ = ui_tx.send(UiSessionEvent::Status {
+                message: format!("Connect failed: {err}"),
+            });
+        }
+    }
 }
 
 fn ssh_endpoint(profile: &Profile) -> (String, u16) {
@@ -412,12 +517,23 @@ async fn push_tunnels(
 
 async fn pump_outputs(
     connections: &mut HashMap<ProfileId, LiveConnection>,
+    native_slots: &mut HashMap<usize, NativeSlot>,
     slot_owner: &HashMap<usize, ProfileId>,
     engines: &mut HashMap<usize, AlacrittyTerminalEngine>,
     ui_tx: &Sender<UiSessionEvent>,
 ) {
     let slots: Vec<usize> = slot_owner.keys().copied().collect();
     for slot in slots {
+        if let Some(native) = native_slots.get_mut(&slot) {
+            while let Some(bytes) = native.recv_output().await {
+                let engine = engines
+                    .entry(slot)
+                    .or_insert_with(|| AlacrittyTerminalEngine::new(80, 24));
+                let _ = engine.write_bytes(&bytes);
+                let _ = ui_tx.send(UiSessionEvent::Output { slot, bytes });
+            }
+            continue;
+        }
         let Some(profile_id) = slot_owner.get(&slot) else {
             continue;
         };
