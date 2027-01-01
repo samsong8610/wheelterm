@@ -1,5 +1,6 @@
 //! Runtime health modal (headless snapshot rendered in GUI).
 
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, Context};

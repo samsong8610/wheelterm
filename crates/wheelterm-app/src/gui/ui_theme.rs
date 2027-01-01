@@ -8,7 +8,7 @@ use crate::vm::{
     ModalStackInputs, ResolvedTheme, Rgb01, MODAL_CARD_RADIUS_PX, MODAL_SCRIM_OPACITY,
 };
 
-pub fn hsla_from_rgb01(color: Rgb01, _cx: &App) -> gpui_kit::Hsla {
+pub fn hsla_from_rgb01(color: Rgb01) -> gpui_kit::Hsla {
     let r = (color.r * 255.0).round() as u32;
     let g = (color.g * 255.0).round() as u32;
     let b = (color.b * 255.0).round() as u32;
@@ -21,25 +21,37 @@ pub fn apply_resolved_theme(theme: &ResolvedTheme, window: Option<&mut Window>, 
     } else {
         ThemeMode::Dark
     };
+    let ui = &theme.ui;
+    let background = hsla_from_rgb01(ui.background);
+    let foreground = hsla_from_rgb01(ui.foreground);
+    let muted_foreground = hsla_from_rgb01(ui.muted_foreground);
+    let border = hsla_from_rgb01(ui.border);
+    let primary = hsla_from_rgb01(ui.primary);
+    let primary_foreground = hsla_from_rgb01(ui.primary_foreground);
+    let secondary = hsla_from_rgb01(ui.secondary);
+    let secondary_foreground = hsla_from_rgb01(ui.secondary_foreground);
+    let popover = hsla_from_rgb01(ui.popover);
+    let accent = hsla_from_rgb01(ui.toolbar_button_hover);
+    let button_hover = hsla_from_rgb01(ui.toolbar_button_hover);
+    let button_active = hsla_from_rgb01(ui.toolbar_button_active);
     Theme::change(mode, window, cx);
     Theme::update(cx, |t| {
-        let ui = &theme.ui;
-        t.background = hsla_from_rgb01(ui.background, cx);
-        t.foreground = hsla_from_rgb01(ui.foreground, cx);
-        t.muted_foreground = hsla_from_rgb01(ui.muted_foreground, cx);
-        t.border = hsla_from_rgb01(ui.border, cx);
-        t.primary = hsla_from_rgb01(ui.primary, cx);
-        t.primary_foreground = hsla_from_rgb01(ui.primary_foreground, cx);
-        t.secondary = hsla_from_rgb01(ui.secondary, cx);
-        t.secondary_foreground = hsla_from_rgb01(ui.secondary_foreground, cx);
-        t.popover = hsla_from_rgb01(ui.popover, cx);
-        t.popover_foreground = hsla_from_rgb01(ui.foreground, cx);
-        t.accent = hsla_from_rgb01(ui.toolbar_button_hover, cx);
-        t.accent_foreground = hsla_from_rgb01(ui.foreground, cx);
-        t.link = hsla_from_rgb01(ui.primary, cx);
-        t.button_hover = hsla_from_rgb01(ui.toolbar_button_hover, cx);
-        t.button_active = hsla_from_rgb01(ui.toolbar_button_active, cx);
-        t.scrollbar = hsla_from_rgb01(ui.border, cx);
+        t.background = background;
+        t.foreground = foreground;
+        t.muted_foreground = muted_foreground;
+        t.border = border;
+        t.primary = primary;
+        t.primary_foreground = primary_foreground;
+        t.secondary = secondary;
+        t.secondary_foreground = secondary_foreground;
+        t.popover = popover;
+        t.popover_foreground = foreground;
+        t.accent = accent;
+        t.accent_foreground = foreground;
+        t.link = primary;
+        t.button_hover = button_hover;
+        t.button_active = button_active;
+        t.scrollbar = border;
     });
 }
 
@@ -73,13 +85,10 @@ pub fn panel_surface(cx: &App) -> (gpui_kit::Hsla, gpui_kit::Hsla) {
     (theme.background, theme.foreground)
 }
 
-pub fn panel_surface_from_theme(
-    theme: &ResolvedTheme,
-    cx: &App,
-) -> (gpui_kit::Hsla, gpui_kit::Hsla) {
+pub fn panel_surface_from_theme(theme: &ResolvedTheme) -> (gpui_kit::Hsla, gpui_kit::Hsla) {
     (
-        hsla_from_rgb01(theme.ui.background, cx),
-        hsla_from_rgb01(theme.ui.foreground, cx),
+        hsla_from_rgb01(theme.ui.background),
+        hsla_from_rgb01(theme.ui.foreground),
     )
 }
 

@@ -1204,7 +1204,7 @@ impl AppState {
         Ok(())
     }
 
-    #[cfg(feature = "gui")]
+    #[cfg(windows)]
     fn pick_import_path(title: &str) -> Option<std::path::PathBuf> {
         rfd::FileDialog::new()
             .set_title(title)
@@ -1213,7 +1213,7 @@ impl AppState {
     }
 
     fn import_custom_theme_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(feature = "gui")]
+        #[cfg(windows)]
         {
             if let Some(path) = Self::pick_import_path("Import custom theme") {
                 match import_theme_file(&path, &self.paths.themes_dir()) {
@@ -1227,10 +1227,21 @@ impl AppState {
                 }
             }
         }
+        #[cfg(not(windows))]
+        {
+            let _ = (window,);
+            let themes = self.paths.themes_dir();
+            let _ = std::fs::create_dir_all(&themes);
+            self.status = format!(
+                "Copy a .json/.toml theme into {} and pick it from the View menu",
+                themes.display()
+            );
+            cx.notify();
+        }
     }
 
     fn import_keymap_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(feature = "gui")]
+        #[cfg(windows)]
         {
             if let Some(path) = Self::pick_import_path("Import keymap JSON") {
                 match self.import_keymap_from_path(&path) {
@@ -1240,6 +1251,23 @@ impl AppState {
                 let _ = window;
                 cx.notify();
             }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = window;
+            let path = self.paths.root.join("keymap-import.json");
+            if path.is_file() {
+                match self.import_keymap_from_path(&path) {
+                    Ok(()) => {}
+                    Err(err) => self.status = err,
+                }
+            } else {
+                self.status = format!(
+                    "Place keymap JSON at {} then run Import Keymap again",
+                    path.display()
+                );
+            }
+            cx.notify();
         }
     }
 
@@ -1987,7 +2015,7 @@ impl AppState {
             ActiveModal::ChangeVaultPassword => {
                 self.change_password_ui.update(cx, |ui, _| ui.close_modal());
             }
-            ActiveModal::VaultSetup | ActiveModal::LockScreen => {}
+            ActiveModal::VaultSetup | ActiveModal::LockScreen | ActiveModal::None => {}
         }
         cx.notify();
     }
@@ -2013,7 +2041,7 @@ impl AppState {
                 });
             }
             ActiveModal::LockScreen => self.attempt_unlock(window, cx),
-            ActiveModal::VaultSetup => {}
+            ActiveModal::VaultSetup | ActiveModal::None => {}
         }
         cx.notify();
     }
