@@ -13,6 +13,7 @@ pub enum ActiveModal {
     ProfileForm,
     DeleteProfileConfirm,
     TunnelForm,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +62,9 @@ pub fn resolve_active_modal(inputs: ModalStackInputs) -> ActiveModal {
     if inputs.tunnel_form {
         return ActiveModal::TunnelForm;
     }
+    if inputs.settings {
+        return ActiveModal::Settings;
+    }
     ActiveModal::None
 }
 
@@ -77,6 +81,7 @@ pub struct ModalStackInputs {
     pub profile_form: bool,
     pub delete_profile_confirm: bool,
     pub tunnel_form: bool,
+    pub settings: bool,
 }
 
 pub fn modal_blocks_global_shortcuts(active: ActiveModal) -> bool {
@@ -96,7 +101,8 @@ pub fn on_modal_escape(active: ActiveModal, lock_esc_blocked: bool) -> ModalEsca
         | ActiveModal::RuntimeHealth
         | ActiveModal::ProfileForm
         | ActiveModal::DeleteProfileConfirm
-        | ActiveModal::TunnelForm => ModalEscapeOutcome::Dismiss,
+        | ActiveModal::TunnelForm
+        | ActiveModal::Settings => ModalEscapeOutcome::Dismiss,
     }
 }
 
@@ -111,7 +117,8 @@ pub fn on_modal_enter(active: ActiveModal) -> ModalEnterOutcome {
         | ActiveModal::LockScreen
         | ActiveModal::ProfileForm
         | ActiveModal::DeleteProfileConfirm
-        | ActiveModal::TunnelForm => ModalEnterOutcome::ConfirmPrimary,
+        | ActiveModal::TunnelForm
+        | ActiveModal::Settings => ModalEnterOutcome::ConfirmPrimary,
         ActiveModal::None => ModalEnterOutcome::NoOp,
     }
 }

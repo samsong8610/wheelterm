@@ -9,7 +9,9 @@ use wheelterm_storage::SqliteProfileStore;
 use std::collections::HashMap;
 
 use crate::vm::dock_state::{DockNode, DockSessionRegistry};
-use crate::vm::keymap_registry::{KeyChord, KeymapAction, KeymapPresetId, KeymapRegistry};
+use crate::vm::keymap_registry::{
+    KeyChord, KeymapAction, KeymapPresetId, KeymapRegistry, PtyKeyDisposition,
+};
 use crate::vm::shell_chrome::{ChromeLayoutState, UiZoomState};
 use crate::vm::theme_tokens::{ThemeLoader, ThemeSelection, WHEELTERM_LIGHT_ID};
 
@@ -31,6 +33,8 @@ pub struct PersistedWorkspace {
     pub keymap_preset: KeymapPresetId,
     #[serde(default)]
     pub keymap_overrides: HashMap<KeymapAction, KeyChord>,
+    #[serde(default)]
+    pub pty_rules: HashMap<String, PtyKeyDisposition>,
 }
 
 fn default_keymap_preset() -> KeymapPresetId {
@@ -43,6 +47,8 @@ pub struct UiPreferences {
     pub theme_selection: ThemeSelection,
     pub keymap_preset: KeymapPresetId,
     pub keymap_overrides: HashMap<KeymapAction, KeyChord>,
+    #[serde(default)]
+    pub pty_rules: HashMap<String, PtyKeyDisposition>,
 }
 
 impl Default for UiPreferences {
@@ -51,6 +57,7 @@ impl Default for UiPreferences {
             theme_selection: ThemeSelection::default(),
             keymap_preset: KeymapPresetId::WheelTermDefault,
             keymap_overrides: HashMap::new(),
+            pty_rules: HashMap::new(),
         }
     }
 }
@@ -61,6 +68,9 @@ impl UiPreferences {
         for (action, chord) in &self.keymap_overrides {
             keymap.set_override(*action, chord.clone());
         }
+        if !self.pty_rules.is_empty() {
+            keymap.pty_rules = self.pty_rules.clone();
+        }
     }
 
     pub fn capture_from(keymap: &KeymapRegistry, theme_loader: &ThemeLoader) -> Self {
@@ -68,6 +78,7 @@ impl UiPreferences {
             theme_selection: theme_loader.selection.clone(),
             keymap_preset: keymap.preset,
             keymap_overrides: keymap.overrides.clone(),
+            pty_rules: keymap.pty_rules.clone(),
         }
     }
 }
@@ -109,6 +120,7 @@ impl LayoutRestoreController {
             theme_selection: ThemeSelection::default(),
             keymap_preset: KeymapPresetId::WheelTermDefault,
             keymap_overrides: HashMap::new(),
+            pty_rules: HashMap::new(),
         }
     }
 
@@ -159,6 +171,7 @@ impl LayoutRestoreController {
         snap.theme_selection = ui_prefs.theme_selection.clone();
         snap.keymap_preset = ui_prefs.keymap_preset;
         snap.keymap_overrides = ui_prefs.keymap_overrides.clone();
+        snap.pty_rules = ui_prefs.pty_rules.clone();
         let layout_json = serde_json::to_string(&snap.layout)
             .map_err(|e| wheelterm_core::CoreError::Storage(e.to_string()))?;
         let profiles_json = serde_json::to_string(&snap.open_profile_ids)
@@ -172,6 +185,7 @@ impl LayoutRestoreController {
             theme_selection: &'a ThemeSelection,
             keymap_preset: KeymapPresetId,
             keymap_overrides: &'a HashMap<KeymapAction, KeyChord>,
+            pty_rules: &'a HashMap<String, PtyKeyDisposition>,
         }
         let chrome_json = serde_json::to_string(&ChromeBlob {
             chrome: &snap.chrome,
@@ -179,6 +193,7 @@ impl LayoutRestoreController {
             theme_selection: &snap.theme_selection,
             keymap_preset: snap.keymap_preset,
             keymap_overrides: &snap.keymap_overrides,
+            pty_rules: &snap.pty_rules,
         })
         .map_err(|e| wheelterm_core::CoreError::Storage(e.to_string()))?;
         store.save_workspace_layout(
@@ -214,6 +229,8 @@ impl LayoutRestoreController {
             keymap_preset: KeymapPresetId,
             #[serde(default)]
             keymap_overrides: HashMap<KeymapAction, KeyChord>,
+            #[serde(default)]
+            pty_rules: HashMap<String, PtyKeyDisposition>,
         }
         let blob: ChromeBlob = match serde_json::from_str(&chrome_json) {
             Ok(b) => b,
@@ -233,6 +250,7 @@ impl LayoutRestoreController {
                     theme_selection: ThemeSelection::default(),
                     keymap_preset: KeymapPresetId::WheelTermDefault,
                     keymap_overrides: HashMap::new(),
+                    pty_rules: HashMap::new(),
                 }
             }
         };
@@ -246,6 +264,7 @@ impl LayoutRestoreController {
             theme_selection: blob.theme_selection,
             keymap_preset: blob.keymap_preset,
             keymap_overrides: blob.keymap_overrides,
+            pty_rules: blob.pty_rules,
         })))
     }
 }
@@ -287,6 +306,33 @@ mod tests {
     }
 
     #[test]
+    fn pty_rules_persist_in_sqlite() {
+        let store = SqliteProfileStore::memory().unwrap();
+        let pid = Uuid::new_v4();
+        let mut reg = DockSessionRegistry::default();
+        reg.open_tab(pid, "pty");
+        let mut prefs = UiPreferences::default();
+        prefs
+            .pty_rules
+            .insert("c1a0s0p0:c".into(), PtyKeyDisposition::InterceptApp);
+        LayoutRestoreController::persist(
+            &store,
+            &reg,
+            &ChromeLayoutState::default(),
+            &UiZoomState::new(),
+            &prefs,
+        )
+        .unwrap();
+        let loaded = LayoutRestoreController::load_from_store(&store)
+            .unwrap()
+            .expect("snapshot");
+        let snap = loaded.snapshot.expect("snap");
+        assert_eq!(
+            snap.pty_rules.get("c1a0s0p0:c"),
+            Some(&PtyKeyDisposition::InterceptApp)
+        );
+    }
+
     fn ui_prefs_round_trip_in_workspace_json() {
         let pid = Uuid::new_v4();
         let mut reg = DockSessionRegistry::default();

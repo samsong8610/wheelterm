@@ -175,8 +175,30 @@ impl Render for SftpPanel {
                     }))
                     .child("Upload file…"),
             )
+            .when(!self.browser.status.is_empty(), |el| {
+                el.child(div().text_color(hint).child(self.browser.status.clone()))
+            })
             .when(!self.model.tasks.is_empty(), |el| {
-                el.child(format!("Transfers: {} task(s)", self.model.tasks.len()))
+                el.children(self.model.tasks.iter().map(|t| {
+                    let pct = t
+                        .progress
+                        .total_bytes
+                        .map(|total| {
+                            if total == 0 {
+                                0
+                            } else {
+                                ((t.progress.transferred_bytes * 100) / total) as u32
+                            }
+                        })
+                        .unwrap_or(0);
+                    let state = format!("{:?}", t.state);
+                    format!(
+                        "{} {:?} {} — {state} ({pct}%)",
+                        t.direction,
+                        t.remote_path,
+                        t.local_path.display()
+                    )
+                }))
             })
     }
 }

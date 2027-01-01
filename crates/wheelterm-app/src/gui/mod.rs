@@ -12,6 +12,7 @@ mod modals;
 mod profile_modal_ui;
 mod runtime_health_ui;
 mod session_sidebar;
+mod settings_modal_ui;
 mod sftp_panel;
 mod sidebar_resize;
 mod split_resize;
@@ -30,7 +31,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use wheelterm_core::SessionLoggerMiddleware;
-use wheelterm_storage::{EncryptedVaultSecretStore, VaultConfig};
+use wheelterm_storage::{ComboSecretStore, EncryptedVaultSecretStore, VaultConfig};
 
 use bridge::{SessionBridge, UiSessionEvent};
 use context_menu_ui::{render_context_menu, OpenContextMenu};
@@ -55,7 +56,7 @@ use vault_change_password_ui::VaultChangePasswordUi;
 use vault_setup_ui::VaultSetupUi;
 use welcome_panel::{WelcomeAction, WelcomePanel};
 use wheelterm_core::{Profile, ProfileGroup, ProfileId, TransportConfig};
-use wheelterm_storage::{KeyringSecretStore, ProfileStore, SqliteProfileStore};
+use wheelterm_storage::{ProfileStore, SqliteProfileStore};
 use wheelterm_terminal::TerminalEngine;
 
 use crate::logging::set_global_log_level;
@@ -76,14 +77,15 @@ use crate::vm::{
     KeymapRegistry, LayoutRestoreController, LocalVaultChoice, LockScreenConfig,
     LockScreenController, LockUnlockOutcome, ModalEnterOutcome, ModalEscapeOutcome, PaletteAction,
     PasteConfirmView, ProfileEditorService, ProfileFormIntent, ProfileProtocol, ReconnectPolicy,
-    SessionIntent, SessionPlan, SessionTreeModel, SplitAxis, SshAuthMethod, SshConfigImportModel,
-    SshProfileDraft, SyncInputRegistry, TabId, TabRenderCoordinator, ThemeLoader, TunnelFormModal,
-    TunnelPanelModel, UiPreferences, UiZoomState, UnifiedProfileFormState, VaultGateState,
-    VaultOperationError, ACTIVITY_RAIL_WIDTH_PX, STATUS_BAR_HEIGHT_PX, WHEELTERM_DARK_ID,
-    WHEELTERM_LIGHT_ID,
+    SessionIntent, SessionPlan, SessionTreeModel, SettingsModalState, SplitAxis, SshAuthMethod,
+    SshConfigImportModel, SshProfileDraft, SyncInputRegistry, TabId, TabRenderCoordinator,
+    ThemeLoader, TunnelFormModal, TunnelPanelModel, UiPreferences, UiZoomState,
+    UnifiedProfileFormState, VaultGateState, VaultOperationError, ACTIVITY_RAIL_WIDTH_PX,
+    STATUS_BAR_HEIGHT_PX, WHEELTERM_DARK_ID, WHEELTERM_LIGHT_ID,
 };
 use activity_rail::ActivityRail;
 use menu_bar::{InWindowMenuBar, MenuAction};
+use settings_modal_ui::{SettingsModalUi, SettingsUiAction};
 use sftp_panel::{SftpPanel, SftpPanelAction};
 use toolbar::{MainToolbar, ToolbarAction};
 
@@ -143,7 +145,7 @@ pub struct AppState {
     host_key: HostKeyConfirmController,
     modals: ModalLayer,
     connection_flow: ConnectionFlowController,
-    profile_service: ProfileEditorService<SqliteProfileStore, KeyringSecretStore>,
+    profile_service: ProfileEditorService<SqliteProfileStore, ComboSecretStore>,
     profiles: HashMap<ProfileId, Profile>,
     profile_groups: Vec<ProfileGroup>,
     sidebar: Entity<SessionSidebar>,
@@ -156,7 +158,7 @@ pub struct AppState {
     sync_input: Arc<Mutex<SyncInputRegistry>>,
     command_palette: CommandPalette,
     lock_screen: LockScreenController,
-    vault: Option<EncryptedVaultSecretStore>,
+    vault: Option<Arc<EncryptedVaultSecretStore>>,
     vault_gate: VaultGateState,
     lock_ui: Entity<LockScreenUi>,
     vault_setup_ui: Entity<VaultSetupUi>,
@@ -182,6 +184,8 @@ pub struct AppState {
     context_menu: Option<OpenContextMenu>,
     sidebar_drag: Option<SidebarDragPayload>,
     split_drag: Option<SplitDragPayload>,
+    settings_modal: Entity<SettingsModalUi>,
+    tunnel_poll_frames: u32,
 }
 
 impl AppState {
@@ -198,7 +202,6 @@ impl AppState {
         let db_path = paths.profiles_db_path();
         let profile_store = SqliteProfileStore::open(&db_path)
             .unwrap_or_else(|_| SqliteProfileStore::memory_stub());
-        let secret_store = KeyringSecretStore::new("wheelterm");
 
         let host_key = HostKeyConfirmController::default();
         let bridge = Arc::new(SessionBridge::new(host_key.approved_set()));
@@ -237,6 +240,11 @@ impl AppState {
                     keymap_overrides: snap.keymap_overrides.clone(),
                 };
                 prefs.apply_to_keymap(&mut keymap);
+                if let Some(snap) = &restored.snapshot {
+                    if !snap.pty_rules.is_empty() {
+                        keymap.pty_rules = snap.pty_rules.clone();
+                    }
+                }
             }
             layout_restore = restored;
         }
@@ -248,14 +256,20 @@ impl AppState {
         let vault_gate = VaultGateState::detect(&vault_path);
         let vault = match vault_gate.choice {
             LocalVaultChoice::KeyringOnly => None,
-            _ => Some(EncryptedVaultSecretStore::new(
+            _ => Some(Arc::new(EncryptedVaultSecretStore::new(
                 &vault_path,
                 VaultConfig::default(),
-            )),
+            ))),
         };
+        let secret_store = ComboSecretStore::new(
+            wheelterm_storage::KeyringSecretStore::new("wheelterm"),
+            vault.clone(),
+            !vault_gate.keyring_only(),
+        );
         let lock_ui = cx.new(|cx| LockScreenUi::new(window, cx));
         let vault_setup_ui = cx.new(|cx| VaultSetupUi::new(window, cx));
         let change_password_ui = cx.new(|cx| VaultChangePasswordUi::new(window, cx));
+        let settings_modal = cx.new(|cx| SettingsModalUi::new(window, cx));
 
         let mut lock_screen = LockScreenController::new(LockScreenConfig::default());
         if vault_gate.vault_file_exists {
@@ -322,6 +336,8 @@ impl AppState {
             context_menu: None,
             sidebar_drag: None,
             split_drag: None,
+            settings_modal,
+            tunnel_poll_frames: 0,
         };
         if state
             .layout_restore
@@ -467,6 +483,8 @@ impl AppState {
                     .update(cx, |p, _| p.set_profile(profile_id));
                 self.sftp_panel
                     .update(cx, |p, cx| p.set_connected(true, cx));
+                self.bridge.sftp_list_dir(profile_id, "/".into());
+                self.bridge.refresh_tunnels(profile_id);
                 self.status = format!("Connected {profile_id}");
                 cx.notify();
             }
@@ -485,6 +503,55 @@ impl AppState {
                 }
                 cx.notify();
             }
+            UiSessionEvent::SftpListing {
+                profile_id,
+                path,
+                entries,
+                error,
+            } => {
+                if self.active_profile != Some(profile_id) {
+                    return;
+                }
+                if let Some(err) = error {
+                    self.status = format!("SFTP: {err}");
+                    self.sftp_panel.update(cx, |p, cx| {
+                        p.browser.status = err;
+                        cx.notify();
+                    });
+                } else {
+                    self.sftp_panel.update(cx, |p, cx| {
+                        p.browser.set_listing(path.clone(), entries.clone());
+                        p.model.set_listing(path, entries);
+                        p.browser.status.clear();
+                        cx.notify();
+                    });
+                    self.status = "SFTP listing updated".into();
+                }
+                cx.notify();
+            }
+            UiSessionEvent::SftpTransferProgress { task_id, progress } => {
+                self.sftp_panel.update(cx, |p, cx| {
+                    p.model.update_progress(task_id, progress);
+                    cx.notify();
+                });
+            }
+            UiSessionEvent::SftpTransferFinished {
+                task_id,
+                ok,
+                message,
+            } => {
+                self.sftp_panel.update(cx, |p, cx| {
+                    if ok {
+                        p.model.mark_completed(task_id);
+                    } else {
+                        p.model.mark_failed(task_id);
+                    }
+                    p.browser.status = message.clone();
+                    cx.notify();
+                });
+                self.status = message;
+                cx.notify();
+            }
             UiSessionEvent::Status { message } => {
                 self.note_health_event(&message);
                 self.status = message;
@@ -493,6 +560,9 @@ impl AppState {
             UiSessionEvent::Disconnected { profile_id } => {
                 self.disconnect_count = self.disconnect_count.saturating_add(1);
                 self.connection_flow.dock.connections.remove(&profile_id);
+                if self.active_profile == Some(profile_id) {
+                    self.tunnel_panel.update(cx, |p, _| p.sync_snapshots(&[]));
+                }
                 self.sftp_panel
                     .update(cx, |p, cx| p.set_connected(false, cx));
                 self.note_health_event(format!("Disconnected {profile_id}"));
@@ -955,9 +1025,16 @@ impl AppState {
                     None => return,
                 };
                 let rt = tokio::runtime::Runtime::new().unwrap();
-                let resolved = rt
-                    .block_on(self.profile_service.resolve_for_connect(&profile))
-                    .unwrap_or(profile);
+                let resolved = match rt.block_on(self.profile_service.resolve_for_connect(&profile))
+                {
+                    Ok(p) => p,
+                    Err(wheelterm_core::CoreError::VaultLocked) => {
+                        self.status = "保险库已锁定 — 请解锁后再连接 SSH".into();
+                        cx.notify();
+                        return;
+                    }
+                    Err(_) => profile,
+                };
                 let title = resolved.name.clone();
                 self.open_terminal_tab(slot, title.clone(), tab_id, window, cx);
                 match &resolved.transport {
@@ -1209,7 +1286,104 @@ impl AppState {
                 .modal
                 .as_ref()
                 .is_some_and(|m| m.visible),
+            self.settings_modal
+                .read(cx)
+                .modal
+                .as_ref()
+                .is_some_and(|m| m.open),
         )
+    }
+
+    fn open_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = SettingsModalState::open_from_app(
+            &self.theme_loader.selection,
+            &self.keymap,
+            self.ui_zoom,
+        );
+        self.settings_modal.update(cx, |ui, cx| {
+            ui.open(state, cx);
+        });
+        let _ = window;
+        cx.notify();
+    }
+
+    fn apply_settings_from_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = self.settings_modal.read(cx).modal.clone() else {
+            return;
+        };
+        modal.apply_to_keymap(&mut self.keymap);
+        self.theme_loader.selection = modal.theme_selection.clone();
+        self.ui_zoom = modal.zoom;
+        let resolved = self.theme_loader.active_theme(&self.paths);
+        ui_theme::apply_resolved_theme(&resolved, Some(window), cx);
+        self.persist_workspace();
+        self.settings_modal.update(cx, |ui, cx| {
+            ui.modal = None;
+            cx.notify();
+        });
+        self.status = "Settings applied".into();
+        cx.notify();
+    }
+
+    fn poll_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (apply, cancel, pending) = self.settings_modal.update(cx, |ui, cx| {
+            if let Some(action) = ui.take_pending() {
+                match action {
+                    SettingsUiAction::ZoomIn => {
+                        if let Some(m) = ui.modal.as_mut() {
+                            m.zoom_in();
+                        }
+                    }
+                    SettingsUiAction::ZoomOut => {
+                        if let Some(m) = ui.modal.as_mut() {
+                            m.zoom_out();
+                        }
+                    }
+                    SettingsUiAction::ZoomReset => {
+                        if let Some(m) = ui.modal.as_mut() {
+                            m.zoom_reset();
+                        }
+                    }
+                    other => {
+                        ui.pending = Some(other);
+                    }
+                }
+                cx.notify();
+            }
+            let pending = ui.take_pending();
+            (ui.apply_pending, ui.cancel_pending, pending)
+        });
+        if let Some(action) = pending {
+            match action {
+                SettingsUiAction::ImportTheme => self.import_custom_theme_dialog(window, cx),
+                SettingsUiAction::OpenThemesFolder => {
+                    let themes = self.paths.themes_dir();
+                    let _ = std::fs::create_dir_all(&themes);
+                    self.status = format!("Themes folder: {}", themes.display());
+                    cx.notify();
+                }
+                SettingsUiAction::ExportKeymap => {
+                    if let Err(err) = self.export_keymap_json() {
+                        self.status = err;
+                        cx.notify();
+                    }
+                }
+                SettingsUiAction::ImportKeymap => self.import_keymap_dialog(window, cx),
+                _ => {}
+            }
+        }
+        if cancel {
+            self.settings_modal.update(cx, |ui, cx| {
+                ui.modal = None;
+                ui.cancel_pending = false;
+                cx.notify();
+            });
+        }
+        if apply {
+            self.settings_modal
+                .update(cx, |ui, _| ui.apply_pending = false);
+            self.apply_settings_from_modal(window, cx);
+        }
     }
 
     fn runtime_health_snapshot(&self) -> RuntimeHealthSnapshot {
@@ -1410,6 +1584,9 @@ impl AppState {
             }
             PaletteAction::ImportKeymapJson => {
                 self.import_keymap_dialog(window, cx);
+            }
+            PaletteAction::OpenSettings => {
+                self.open_settings_modal(window, cx);
             }
         }
         self.command_palette.open = false;
@@ -1638,6 +1815,23 @@ impl AppState {
         cx.notify();
     }
 
+    fn sftp_list_active(&mut self, path: String) {
+        let Some(profile_id) = self.active_profile else {
+            self.status = "Connect an SSH session first".into();
+            return;
+        };
+        self.bridge.sftp_list_dir(profile_id, path);
+    }
+
+    #[cfg(windows)]
+    fn pick_path_for_transfer(title: &str, save: bool) -> Option<std::path::PathBuf> {
+        if save {
+            rfd::FileDialog::new().set_title(title).save_file()
+        } else {
+            rfd::FileDialog::new().set_title(title).pick_file()
+        }
+    }
+
     fn poll_sftp_panel(&mut self, cx: &mut Context<Self>) {
         let action = self.sftp_panel.update(cx, |p, cx| p.take_action());
         let Some(action) = action else {
@@ -1645,32 +1839,88 @@ impl AppState {
         };
         match action {
             SftpPanelAction::NavigateUp => {
-                self.sftp_panel.update(cx, |p, cx| {
+                let cwd = self.sftp_panel.update(cx, |p, cx| {
                     if p.browser.navigate_up() {
                         p.model.cwd = p.browser.cwd.clone();
                     }
+                    let path = p.browser.cwd.clone();
                     cx.notify();
+                    path
                 });
-                self.status = "SFTP: parent directory".into();
+                self.sftp_list_active(cwd);
             }
             SftpPanelAction::Refresh => {
-                self.status = "SFTP: refresh requested (requires active SSH SFTP channel)".into();
+                let cwd = self.sftp_panel.read(cx).browser.cwd.clone();
+                self.sftp_list_active(cwd);
             }
             SftpPanelAction::OpenPath(path) => {
-                let path_msg = path.clone();
-                self.sftp_panel.update(cx, |p, cx| {
-                    p.browser.cwd = path.clone();
-                    p.model.cwd = path;
-                    cx.notify();
-                });
-                self.status = format!("SFTP: open {path_msg}");
+                self.sftp_list_active(path);
             }
             SftpPanelAction::UploadRequested => {
-                self.status =
-                    "SFTP: choose a local file to upload (wire-up via file picker)".into();
+                let Some(profile_id) = self.active_profile else {
+                    self.status = "Connect an SSH session first".into();
+                    cx.notify();
+                    return;
+                };
+                let cwd = self.sftp_panel.read(cx).browser.cwd.clone();
+                #[cfg(windows)]
+                let local = Self::pick_path_for_transfer("Upload file", false);
+                #[cfg(not(windows))]
+                let local: Option<std::path::PathBuf> = {
+                    let fallback = self.paths.root.join("sftp-upload.bin");
+                    fallback.is_file().then_some(fallback)
+                };
+                let Some(local) = local else {
+                    self.status = "Upload cancelled".into();
+                    cx.notify();
+                    return;
+                };
+                let remote = format!(
+                    "{}/{}",
+                    cwd.trim_end_matches('/'),
+                    local
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("upload.bin")
+                );
+                let (task_id, cancel) = self.sftp_panel.update(cx, |p, cx| {
+                    let id = p.model.queue_upload(local.clone(), remote.clone());
+                    let cancel = p.model.tasks.last().map(|t| t.cancel.clone()).unwrap();
+                    cx.notify();
+                    (id, cancel)
+                });
+                self.bridge
+                    .sftp_upload(profile_id, task_id, local, remote, cancel);
+                self.status = "SFTP upload started".into();
             }
             SftpPanelAction::DownloadRequested(path) => {
-                self.status = format!("SFTP: download {path} queued");
+                let Some(profile_id) = self.active_profile else {
+                    self.status = "Connect an SSH session first".into();
+                    cx.notify();
+                    return;
+                };
+                let file_name = std::path::Path::new(&path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("download.bin");
+                #[cfg(windows)]
+                let local = Self::pick_path_for_transfer("Save download as", true);
+                #[cfg(not(windows))]
+                let local = Some(self.paths.root.join(file_name));
+                let Some(local) = local else {
+                    self.status = "Download cancelled".into();
+                    cx.notify();
+                    return;
+                };
+                let (task_id, cancel) = self.sftp_panel.update(cx, |p, cx| {
+                    let id = p.model.queue_download(path.clone(), local.clone());
+                    let cancel = p.model.tasks.last().map(|t| t.cancel.clone()).unwrap();
+                    cx.notify();
+                    (id, cancel)
+                });
+                self.bridge
+                    .sftp_download(profile_id, task_id, path, local, cancel);
+                self.status = "SFTP download started".into();
             }
         }
         cx.notify();
@@ -1840,6 +2090,9 @@ impl AppState {
             KeymapAction::NewLocalShell => {
                 self.open_profile_modal(ProfileProtocol::LocalShell, window, cx);
             }
+            KeymapAction::OpenSettings => {
+                self.open_settings_modal(window, cx);
+            }
             KeymapAction::FindInTerminal => {
                 self.toggle_focused_terminal_search(cx);
             }
@@ -1900,6 +2153,9 @@ impl AppState {
             }
             MenuAction::FindInTerminal => {
                 self.dispatch_keymap_action(KeymapAction::FindInTerminal, window, cx);
+            }
+            MenuAction::OpenSettings => {
+                self.open_settings_modal(window, cx);
             }
             MenuAction::Copy => {
                 if let Some(slot) = self.focused_slot() {
@@ -2069,6 +2325,12 @@ impl AppState {
                 self.close_profile_modals(cx);
                 self.tunnel_modal.update(cx, |ui, _| ui.modal = None);
             }
+            ActiveModal::Settings => {
+                self.settings_modal.update(cx, |ui, cx| {
+                    ui.modal = None;
+                    cx.notify();
+                });
+            }
             ActiveModal::DeleteProfileConfirm => self.close_profile_modals(cx),
             ActiveModal::VaultSetup | ActiveModal::LockScreen | ActiveModal::None => {}
         }
@@ -2109,6 +2371,11 @@ impl AppState {
             ActiveModal::TunnelForm => {
                 self.tunnel_modal.update(cx, |ui, _| ui.save_pending = true);
                 self.poll_tunnel_modal(cx);
+            }
+            ActiveModal::Settings => {
+                self.settings_modal
+                    .update(cx, |ui, _| ui.apply_pending = true);
+                self.poll_settings_modal(window, cx);
             }
             ActiveModal::VaultSetup | ActiveModal::None => {}
         }
@@ -2418,7 +2685,14 @@ impl Render for AppState {
         self.poll_profile_modal(window, cx);
         self.poll_tunnel_modal(cx);
         self.poll_sftp_panel(cx);
+        self.poll_settings_modal(window, cx);
         self.poll_tunnel_panel(window, cx);
+        self.tunnel_poll_frames = self.tunnel_poll_frames.saturating_add(1);
+        if self.tunnel_poll_frames.is_multiple_of(45) {
+            if let Some(profile_id) = self.active_profile {
+                self.bridge.refresh_tunnels(profile_id);
+            }
+        }
         self.poll_tunnel_context(cx);
         self.poll_terminals(window, cx);
         self.sync_paste_modal(cx);
@@ -2458,6 +2732,15 @@ impl Render for AppState {
         let paste_modal = matches!(self.modals.host_key, HostKeyModal::None)
             .then(|| self.modals.render_paste(cx))
             .flatten();
+        let custom_theme_ids: Vec<String> = self
+            .theme_loader
+            .catalog()
+            .iter()
+            .filter(|e| e.id != WHEELTERM_DARK_ID && e.id != WHEELTERM_LIGHT_ID)
+            .map(|e| e.id.clone())
+            .collect();
+        let settings_overlay =
+            SettingsModalUi::render_overlay(&self.settings_modal, &custom_theme_ids, cx);
         let theme = cx.theme();
         let sync_on = self.sync_active_for_toolbar();
         let tunnel_count = self.tunnel_totals.active_tunnels;
@@ -2773,6 +3056,7 @@ impl Render for AppState {
                 TunnelModalUi::render_overlay(&self.tunnel_modal, cx),
                 |el, m| el.child(m),
             )
+            .when_some(settings_overlay, |el, m| el.child(m))
             .when_some(
                 render_context_menu(
                     self.context_menu.as_ref(),

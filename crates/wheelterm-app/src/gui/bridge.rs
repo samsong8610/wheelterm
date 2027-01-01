@@ -1,6 +1,7 @@
 //! Dedicated Tokio runtime + bounded channels bridging russh and GPUI.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -9,13 +10,15 @@ use crossbeam_channel::{bounded, Receiver, Sender};
 use gpui_kit::AsyncApp;
 use parking_lot::Mutex as PMutex;
 use tokio::runtime::Runtime;
+use uuid::Uuid;
 use wheelterm_core::{
-    CoreError, Profile, ProfileId, TerminalSession, TransportConfig, TunnelRule, TunnelSnapshot,
+    CoreError, Profile, ProfileId, RemoteDirEntry, TerminalSession, TransferCancellation,
+    TransferProgress, TransportConfig, TunnelRule, TunnelSnapshot,
 };
 use wheelterm_terminal::{AlacrittyTerminalEngine, TerminalEngine, TerminalSize};
 use wheelterm_transport_local::LocalShellSession;
 use wheelterm_transport_serial::SerialTerminalSession;
-use wheelterm_transport_ssh::{KnownHostsPolicy, SshConnection, SshShellSession};
+use wheelterm_transport_ssh::{KnownHostsPolicy, SftpController, SshConnection, SshShellSession};
 
 use crate::vm::{spawn_local_shell_session, spawn_serial_session, ApprovedFingerprintVerifier};
 
@@ -62,6 +65,21 @@ pub enum UiSessionEvent {
     Disconnected {
         profile_id: ProfileId,
     },
+    SftpListing {
+        profile_id: ProfileId,
+        path: String,
+        entries: Vec<RemoteDirEntry>,
+        error: Option<String>,
+    },
+    SftpTransferProgress {
+        task_id: Uuid,
+        progress: TransferProgress,
+    },
+    SftpTransferFinished {
+        task_id: Uuid,
+        ok: bool,
+        message: String,
+    },
 }
 
 enum WorkerCmd {
@@ -100,6 +118,24 @@ enum WorkerCmd {
     },
     Disconnect {
         profile_id: ProfileId,
+    },
+    SftpListDir {
+        profile_id: ProfileId,
+        path: String,
+    },
+    SftpDownload {
+        profile_id: ProfileId,
+        task_id: Uuid,
+        remote_path: String,
+        local_path: PathBuf,
+        cancel: TransferCancellation,
+    },
+    SftpUpload {
+        profile_id: ProfileId,
+        task_id: Uuid,
+        local_path: PathBuf,
+        remote_path: String,
+        cancel: TransferCancellation,
     },
     Shutdown,
 }
@@ -246,6 +282,46 @@ impl SessionBridge {
         let _ = self.worker_tx.send(WorkerCmd::Disconnect { profile_id });
     }
 
+    pub fn sftp_list_dir(&self, profile_id: ProfileId, path: String) {
+        let _ = self
+            .worker_tx
+            .send(WorkerCmd::SftpListDir { profile_id, path });
+    }
+
+    pub fn sftp_download(
+        &self,
+        profile_id: ProfileId,
+        task_id: Uuid,
+        remote_path: String,
+        local_path: PathBuf,
+        cancel: TransferCancellation,
+    ) {
+        let _ = self.worker_tx.send(WorkerCmd::SftpDownload {
+            profile_id,
+            task_id,
+            remote_path,
+            local_path,
+            cancel,
+        });
+    }
+
+    pub fn sftp_upload(
+        &self,
+        profile_id: ProfileId,
+        task_id: Uuid,
+        local_path: PathBuf,
+        remote_path: String,
+        cancel: TransferCancellation,
+    ) {
+        let _ = self.worker_tx.send(WorkerCmd::SftpUpload {
+            profile_id,
+            task_id,
+            local_path,
+            remote_path,
+            cancel,
+        });
+    }
+
     pub async fn run_event_loop(&self, cx: &mut AsyncApp) {
         loop {
             cx.background_executor()
@@ -281,6 +357,7 @@ fn worker_main(
         let mut native_slots: HashMap<usize, NativeSlot> = HashMap::new();
         let mut slot_owner: HashMap<usize, ProfileId> = HashMap::new();
         let mut engines: HashMap<usize, AlacrittyTerminalEngine> = HashMap::new();
+        let mut sftp_handles: HashMap<ProfileId, Arc<SftpController>> = HashMap::new();
 
         while let Ok(cmd) = worker_rx.recv() {
             match cmd {
@@ -363,6 +440,7 @@ fn worker_main(
                         let _ = live.conn.maybe_disconnect_if_idle().await;
                         if live.conn.is_disconnected() {
                             connections.remove(&profile_id);
+                            sftp_handles.remove(&profile_id);
                             let _ = ui_tx.send(UiSessionEvent::Disconnected { profile_id });
                         }
                     }
@@ -420,8 +498,97 @@ fn worker_main(
                             shell.close();
                         }
                         let _ = live.conn.close().await;
+                        sftp_handles.remove(&profile_id);
                         let _ = ui_tx.send(UiSessionEvent::Disconnected { profile_id });
                     }
+                }
+                WorkerCmd::SftpListDir { profile_id, path } => {
+                    let Some(live) = connections.get(&profile_id) else {
+                        let _ = ui_tx.send(UiSessionEvent::SftpListing {
+                            profile_id,
+                            path,
+                            entries: Vec::new(),
+                            error: Some("Connect an SSH session first".into()),
+                        });
+                        continue;
+                    };
+                    let ctrl = sftp_for(live.conn.clone(), &mut sftp_handles, profile_id);
+                    let ui = ui_tx.clone();
+                    let path_for_evt = path.clone();
+                    tokio::spawn(async move {
+                        match ctrl.list_remote_dir(&path).await {
+                            Ok(entries) => {
+                                let _ = ui.send(UiSessionEvent::SftpListing {
+                                    profile_id,
+                                    path: path_for_evt,
+                                    entries,
+                                    error: None,
+                                });
+                            }
+                            Err(err) => {
+                                let _ = ui.send(UiSessionEvent::SftpListing {
+                                    profile_id,
+                                    path: path_for_evt,
+                                    entries: Vec::new(),
+                                    error: Some(err.to_string()),
+                                });
+                            }
+                        }
+                    });
+                }
+                WorkerCmd::SftpDownload {
+                    profile_id,
+                    task_id,
+                    remote_path,
+                    local_path,
+                    cancel,
+                } => {
+                    let Some(live) = connections.get(&profile_id) else {
+                        let _ = ui_tx.send(UiSessionEvent::SftpTransferFinished {
+                            task_id,
+                            ok: false,
+                            message: "No active SSH session for SFTP".into(),
+                        });
+                        continue;
+                    };
+                    let ctrl = sftp_for(live.conn.clone(), &mut sftp_handles, profile_id);
+                    spawn_transfer(
+                        ui_tx.clone(),
+                        task_id,
+                        ctrl,
+                        remote_path,
+                        Some(local_path),
+                        None,
+                        cancel,
+                        true,
+                    );
+                }
+                WorkerCmd::SftpUpload {
+                    profile_id,
+                    task_id,
+                    local_path,
+                    remote_path,
+                    cancel,
+                } => {
+                    let Some(live) = connections.get(&profile_id) else {
+                        let _ = ui_tx.send(UiSessionEvent::SftpTransferFinished {
+                            task_id,
+                            ok: false,
+                            message: "No active SSH session for SFTP".into(),
+                        });
+                        continue;
+                    };
+                    let ctrl = sftp_for(live.conn.clone(), &mut sftp_handles, profile_id);
+                    spawn_transfer(
+                        ui_tx.clone(),
+                        task_id,
+                        ctrl,
+                        remote_path,
+                        None,
+                        Some(local_path),
+                        cancel,
+                        false,
+                    );
                 }
             }
 
@@ -499,6 +666,66 @@ async fn open_shell(
             });
         }
     }
+}
+
+fn sftp_for(
+    conn: Arc<SshConnection>,
+    cache: &mut HashMap<ProfileId, Arc<SftpController>>,
+    profile_id: ProfileId,
+) -> Arc<SftpController> {
+    cache
+        .entry(profile_id)
+        .or_insert_with(|| Arc::new(SftpController::new(conn)))
+        .clone()
+}
+
+fn spawn_transfer(
+    ui_tx: Sender<UiSessionEvent>,
+    task_id: Uuid,
+    ctrl: Arc<SftpController>,
+    remote_path: String,
+    local_download: Option<PathBuf>,
+    local_upload: Option<PathBuf>,
+    cancel: TransferCancellation,
+    is_download: bool,
+) {
+    tokio::spawn(async move {
+        let progress: Arc<dyn Fn(TransferProgress) + Send + Sync> = {
+            let ui_tx = ui_tx.clone();
+            Arc::new(move |progress: TransferProgress| {
+                let _ = ui_tx.send(UiSessionEvent::SftpTransferProgress { task_id, progress });
+            })
+        };
+        let result = if is_download {
+            let local = local_download.expect("download local path");
+            ctrl.download_file(&remote_path, &local, Some(progress.as_ref()), &cancel)
+                .await
+        } else {
+            let local = local_upload.expect("upload local path");
+            ctrl.upload_file(&local, &remote_path, Some(progress.as_ref()), &cancel)
+                .await
+        };
+        match result {
+            Ok(()) => {
+                let _ = ui_tx.send(UiSessionEvent::SftpTransferFinished {
+                    task_id,
+                    ok: true,
+                    message: if is_download {
+                        format!("Downloaded {remote_path}")
+                    } else {
+                        format!("Uploaded to {remote_path}")
+                    },
+                });
+            }
+            Err(err) => {
+                let _ = ui_tx.send(UiSessionEvent::SftpTransferFinished {
+                    task_id,
+                    ok: false,
+                    message: err.to_string(),
+                });
+            }
+        }
+    });
 }
 
 async fn push_tunnels(

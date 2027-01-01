@@ -121,6 +121,7 @@ pub fn modal_stack_inputs_from_app(
     profile_form: bool,
     delete_profile_confirm: bool,
     tunnel_form: bool,
+    settings: bool,
 ) -> ModalStackInputs {
     ModalStackInputs {
         vault_setup,
@@ -134,5 +135,6 @@ pub fn modal_stack_inputs_from_app(
         profile_form,
         delete_profile_confirm,
         tunnel_form,
+        settings,
     }
 }

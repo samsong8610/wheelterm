@@ -24,6 +24,7 @@ pub enum KeymapAction {
     OpenDiagnostics,
     OpenLogs,
     FindInTerminal,
+    OpenSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -74,6 +75,7 @@ impl KeyChord {
             "backslash" => "\\".to_string(),
             "equals" | "equal" => "=".to_string(),
             "minus" => "-".to_string(),
+            "comma" => ",".to_string(),
             "0" => "0".to_string(),
             other => other.to_uppercase(),
         };
@@ -289,7 +291,57 @@ impl KeymapAction {
         KeymapAction::OpenDiagnostics,
         KeymapAction::OpenLogs,
         KeymapAction::FindInTerminal,
+        KeymapAction::OpenSettings,
     ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PtyShortcutSpec {
+    pub label: &'static str,
+    pub key: &'static str,
+    pub modifiers: GpuiModifiers,
+}
+
+pub fn default_pty_shortcut_catalog() -> &'static [PtyShortcutSpec] {
+    const CTRL: GpuiModifiers = GpuiModifiers {
+        control: true,
+        alt: false,
+        shift: false,
+        platform: false,
+    };
+    &[
+        PtyShortcutSpec {
+            label: "Ctrl+F",
+            key: "f",
+            modifiers: CTRL,
+        },
+        PtyShortcutSpec {
+            label: "Ctrl+C",
+            key: "c",
+            modifiers: CTRL,
+        },
+        PtyShortcutSpec {
+            label: "Ctrl+W",
+            key: "w",
+            modifiers: CTRL,
+        },
+        PtyShortcutSpec {
+            label: "Ctrl+R",
+            key: "r",
+            modifiers: CTRL,
+        },
+    ]
+}
+
+pub fn pty_rule_key(key: &str, modifiers: &GpuiModifiers) -> String {
+    format!(
+        "c{}a{}s{}p{}:{}",
+        u8::from(modifiers.control),
+        u8::from(modifiers.alt),
+        u8::from(modifiers.shift),
+        u8::from(modifiers.platform),
+        key.to_ascii_lowercase()
+    )
 }
 
 pub fn palette_action_for(action: KeymapAction) -> Option<PaletteAction> {
@@ -309,17 +361,6 @@ pub fn palette_action_for(action: KeymapAction) -> Option<PaletteAction> {
 
 fn e2e_palette_chords() -> Vec<KeyChord> {
     vec![KeyChord::chord("p", true, true, false)]
-}
-
-fn pty_rule_key(key: &str, modifiers: &GpuiModifiers) -> String {
-    format!(
-        "c{}a{}s{}p{}:{}",
-        u8::from(modifiers.control),
-        u8::from(modifiers.alt),
-        u8::from(modifiers.shift),
-        u8::from(modifiers.platform),
-        key.to_ascii_lowercase()
-    )
 }
 
 fn default_pty_rules() -> HashMap<String, PtyKeyDisposition> {
@@ -354,6 +395,14 @@ fn validate_chord(_action: &KeymapAction, chord: &KeyChord) -> Result<(), Keymap
     Ok(())
 }
 
+fn settings_chord() -> KeyChord {
+    if cfg!(target_os = "macos") {
+        KeyChord::chord("comma", false, false, true)
+    } else {
+        KeyChord::chord("comma", true, false, false)
+    }
+}
+
 fn preset_bindings(preset: KeymapPresetId) -> Vec<(KeymapAction, KeyChord)> {
     use KeymapAction as A;
     use KeymapPresetId as P;
@@ -366,6 +415,7 @@ fn preset_bindings(preset: KeymapPresetId) -> Vec<(KeymapAction, KeyChord)> {
     };
     match preset {
         P::WheelTermDefault => vec![
+            (A::OpenSettings, settings_chord()),
             (A::CommandPalette, mod_cmd("p", false)),
             (A::SplitHorizontal, mod_cmd("backslash", false)),
             (A::SplitVertical, mod_cmd("backslash", true)),
@@ -378,6 +428,7 @@ fn preset_bindings(preset: KeymapPresetId) -> Vec<(KeymapAction, KeyChord)> {
             (A::FindInTerminal, mod_cmd("f", false)),
         ],
         P::VsCode => vec![
+            (A::OpenSettings, settings_chord()),
             (A::CommandPalette, mod_cmd("p", true)),
             (A::SplitHorizontal, mod_cmd("backslash", false)),
             (A::SplitVertical, mod_cmd("backslash", true)),
@@ -389,6 +440,7 @@ fn preset_bindings(preset: KeymapPresetId) -> Vec<(KeymapAction, KeyChord)> {
             (A::ZoomReset, mod_cmd("0", false)),
         ],
         P::Zed => vec![
+            (A::OpenSettings, settings_chord()),
             (A::CommandPalette, mod_cmd("p", true)),
             (A::SplitHorizontal, mod_cmd("backslash", false)),
             (A::SplitVertical, mod_cmd("backslash", true)),
@@ -399,6 +451,7 @@ fn preset_bindings(preset: KeymapPresetId) -> Vec<(KeymapAction, KeyChord)> {
             (A::ZoomReset, mod_cmd("0", false)),
         ],
         P::VisualStudio => vec![
+            (A::OpenSettings, settings_chord()),
             (A::CommandPalette, mod_cmd("p", true)),
             (A::SplitHorizontal, KeyChord::chord("k", true, false, false)),
             (A::SplitVertical, KeyChord::chord("k", true, true, false)),
@@ -409,6 +462,7 @@ fn preset_bindings(preset: KeymapPresetId) -> Vec<(KeymapAction, KeyChord)> {
             (A::ZoomReset, mod_cmd("0", false)),
         ],
         P::Eclipse => vec![
+            (A::OpenSettings, settings_chord()),
             (A::CommandPalette, mod_cmd("p", true)),
             (A::SplitHorizontal, mod_cmd("backslash", false)),
             (A::SplitVertical, mod_cmd("backslash", true)),
@@ -431,6 +485,23 @@ mod tests {
             alt: false,
             shift,
             platform: false,
+        }
+    }
+
+    #[test]
+    fn open_settings_chord_in_all_presets() {
+        for preset in [
+            KeymapPresetId::WheelTermDefault,
+            KeymapPresetId::VsCode,
+            KeymapPresetId::Zed,
+            KeymapPresetId::VisualStudio,
+            KeymapPresetId::Eclipse,
+        ] {
+            let reg = KeymapRegistry::with_preset(preset);
+            assert!(
+                reg.primary_binding(KeymapAction::OpenSettings).is_some(),
+                "missing settings binding for {preset:?}"
+            );
         }
     }
 
