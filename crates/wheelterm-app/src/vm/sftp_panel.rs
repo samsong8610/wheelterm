@@ -99,6 +99,24 @@ impl SftpPanelModel {
             task.state = TransferTaskState::Completed;
         }
     }
+
+    pub fn mark_failed(&mut self, task_id: uuid::Uuid) {
+        if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
+            task.state = TransferTaskState::Failed;
+        }
+    }
+
+    pub fn running_task_id(&self) -> Option<uuid::Uuid> {
+        self.tasks
+            .iter()
+            .find(|t| {
+                matches!(
+                    t.state,
+                    TransferTaskState::Queued | TransferTaskState::Running
+                )
+            })
+            .map(|t| t.id)
+    }
 }
 
 #[cfg(test)]

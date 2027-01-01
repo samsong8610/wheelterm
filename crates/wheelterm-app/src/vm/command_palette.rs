@@ -36,6 +36,7 @@ pub enum PaletteAction {
     KeymapPresetEclipse,
     ExportKeymapJson,
     ImportKeymapJson,
+    OpenSettings,
 }
 
 #[derive(Debug, Clone)]
@@ -221,6 +222,11 @@ impl CommandPalette {
                 action: PaletteAction::ImportKeymapJson,
                 label: "Import Keymap JSON",
                 keywords: "shortcuts keyboard import json",
+            },
+            CommandEntry {
+                action: PaletteAction::OpenSettings,
+                label: "Settings",
+                keywords: "preferences theme keymap zoom configuration",
             },
         ];
         Self {

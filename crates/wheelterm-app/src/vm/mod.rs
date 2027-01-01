@@ -16,6 +16,7 @@ mod modal_focus;
 mod paste_confirm;
 mod profile_editor;
 mod session_tree;
+mod settings_modal;
 mod sftp_browser;
 mod sftp_panel;
 mod shell_chrome;
@@ -52,8 +53,9 @@ pub use host_key_confirm::{
     ApprovedFingerprintVerifier, HostKeyAction, HostKeyConfirmController, HostKeyModal,
 };
 pub use keymap_registry::{
-    palette_action_for, GpuiModifiers, KeyChord, KeymapAction, KeymapExport, KeymapImportError,
-    KeymapPresetId, KeymapRegistry, KeymapScope, PtyKeyDisposition,
+    default_pty_shortcut_catalog, palette_action_for, pty_rule_key, GpuiModifiers, KeyChord,
+    KeymapAction, KeymapExport, KeymapImportError, KeymapPresetId, KeymapRegistry, KeymapScope,
+    PtyKeyDisposition, PtyShortcutSpec,
 };
 pub use layout_restore::{
     LayoutRestoreController, PersistedWorkspace, ReconnectPolicy, UiPreferences,
@@ -70,6 +72,7 @@ pub use profile_editor::{
     default_ssh_draft, MemorySecretStore, ProfileEditorService, SshAuthMethod, SshProfileDraft,
 };
 pub use session_tree::{SessionTreeModel, SessionTreeNode};
+pub use settings_modal::{SettingsModalState, SettingsPersistSnapshot};
 pub use sftp_browser::{SftpBrowserState, SftpPanelPhase};
 pub use sftp_panel::{SftpPanelModel, TransferDirection, TransferTask, TransferTaskState};
 pub use shell_chrome::{
