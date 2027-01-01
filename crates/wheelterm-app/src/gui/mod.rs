@@ -189,10 +189,6 @@ pub struct AppState {
 }
 
 impl AppState {
-    fn vault_ref(&self) -> Option<&EncryptedVaultSecretStore> {
-        self.vault.as_deref()
-    }
-
     fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1441,7 +1437,8 @@ impl AppState {
                 self.lock_ui.update(cx, |ui, _| {
                     ui.keyring_only = self.vault_gate.keyring_only();
                 });
-                self.lock_screen.lock_manual(self.vault_ref());
+                self.lock_screen
+                    .lock_manual(self.vault.as_deref());
                 if self.vault_gate.keyring_only() {
                     self.status = "已锁定（仅 Keyring 模式 — 无本地加密保险库）".into();
                 }
@@ -2511,7 +2508,7 @@ impl AppState {
         }
         let outcome = self.lock_screen.try_unlock(
             &password,
-            self.vault_ref(),
+            self.vault.as_deref(),
             self.vault_gate.keyring_only(),
         );
         if outcome.is_success() {
@@ -2560,7 +2557,7 @@ impl AppState {
         let (password, confirm) = self
             .vault_setup_ui
             .update(cx, |ui, cx| ui.take_passwords(window, cx));
-        let Some(store) = self.vault_ref() else {
+        let Some(store) = self.vault.as_deref() else {
             return;
         };
         match create_vault_with_validated_password(store, &password, &confirm) {
@@ -2602,7 +2599,7 @@ impl AppState {
         let (current, new_pw, confirm) = self
             .change_password_ui
             .update(cx, |ui, cx| ui.take_fields(window, cx));
-        let Some(store) = self.vault_ref() else {
+        let Some(store) = self.vault.as_deref() else {
             return;
         };
         match change_vault_password_validated(store, &current, &new_pw, &confirm) {
@@ -2702,7 +2699,7 @@ impl Render for AppState {
         self.poll_lock_ui(window, cx);
         self.apply_tab_render_policies(cx);
         self.lock_screen.touch_activity();
-        if self.lock_screen.tick_idle(self.vault_ref()) {
+        if self.lock_screen.tick_idle(self.vault.as_deref()) {
             cx.notify();
         }
 
