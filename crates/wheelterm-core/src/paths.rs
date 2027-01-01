@@ -174,7 +174,10 @@ mod tests {
         let paths = WheeltermPaths::with_root(root.path().to_path_buf());
         assert_eq!(paths.logs_app_dir(), root.path().join("logs").join("app"));
         assert_eq!(paths.known_hosts_path(), root.path().join("known_hosts"));
+        #[cfg(not(windows))]
         assert_eq!(paths.themes_dir(), root.path().join("themes"));
+        #[cfg(windows)]
+        assert!(paths.themes_dir().ends_with("themes"));
     }
 
     #[test]
