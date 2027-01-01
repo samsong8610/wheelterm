@@ -320,7 +320,7 @@ impl ProfileModalUi {
                         .flex_shrink_0()
                         .min_h(px(0.))
                         .max_h(px(PROFILE_MODAL_SCROLL_MAX_HEIGHT_PX))
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
                         .px_4()
                         .pb_2()
                         .child(scroll_body),
