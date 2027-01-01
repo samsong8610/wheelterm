@@ -15,7 +15,7 @@ function Invoke-ClickUntilVisualChange {
         $y = [int]([Math]::Round($client.Height * $t.YRatio))
         $tag = if ($t.Tag) { $t.Tag } else { 'target' }
         Write-Host "       [$LogPrefix] attempt $tag client=($x,$y)"
-        Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $x -ClientY $y -Label "$LogPrefix-$tag"
+        $null = Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $x -ClientY $y -Label "$LogPrefix-$tag"
         Start-Sleep -Milliseconds 700
         Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $tempProbe
         $probeHash = Get-FileSha256Hex -Path $tempProbe
@@ -106,8 +106,8 @@ function Invoke-WheelTermLightThemeViaPalette {
         Start-Sleep -Milliseconds 500
     }
     Start-Sleep -Milliseconds 400
-    Send-WindowLiteralKeys -WindowHandle $WindowHandle -Keys 'Light'
-    Start-Sleep -Milliseconds 500
+    Send-WindowLiteralKeys -WindowHandle $WindowHandle -Keys 'WheelTerm Light'
+    Start-Sleep -Milliseconds 600
     Send-WindowLiteralKeys -WindowHandle $WindowHandle -Keys '{ENTER}'
     Start-Sleep -Milliseconds 400
     $probe = Join-Path $ArtifactsProbeDir 'wheelterm-light-theme-probe.png'
@@ -308,7 +308,7 @@ function Invoke-WheelTermInteractiveJourneys {
             if (-not $visualChanged) {
                 throw "E2E-09 FAIL: ProfileModalUi did not open — profile-modal SHA-256 equals welcome ($profileModalHash)"
             }
-            if (-not $openResult.Changed) {
+            if (-not $openResult['Changed']) {
                 $e2e09Detail = "screenshot changed but click probe did not report change (modal sha=$profileModalHash)"
             }
             elseif (-not $healthy) {
@@ -383,9 +383,9 @@ function Invoke-WheelTermInteractiveJourneys {
             else {
                 $e2e10Ok = $true
                 $notes = @('Welcome Local Shell → save → sidebar connect')
-                if (-not $openLocal.Changed) { $notes += 'welcome-click-probe-inconclusive' }
-                if (-not $saveResult.Changed) { $notes += 'save-click-probe-inconclusive' }
-                if (-not $sidebarOpen.Changed) { $notes += 'sidebar-click-probe-inconclusive' }
+                if (-not $openLocal['Changed']) { $notes += 'welcome-click-probe-inconclusive' }
+                if (-not $saveResult['Changed']) { $notes += 'save-click-probe-inconclusive' }
+                if (-not $sidebarOpen['Changed']) { $notes += 'sidebar-click-probe-inconclusive' }
                 $e2e10Detail = ($notes -join '; ') + "; sha=$localShellHash; crashes=0"
             }
         }
@@ -412,20 +412,24 @@ function Invoke-WheelTermInteractiveJourneys {
             Start-Sleep -Seconds 1
             Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $lightThemeShot
             $lightHash = Get-FileSha256Hex -Path $lightThemeShot
-            $welcomeLum = Get-PngAverageLuminance -Path $welcomeShot
-            $lightLum = Get-PngAverageLuminance -Path $lightThemeShot
+            # Top chrome band: terminal fill after E2E-10 would swamp full-frame luminance vs welcome.
+            $welcomeLum = Get-PngAverageLuminance -Path $welcomeShot -TopFraction 0.18
+            $lightLum = Get-PngAverageLuminance -Path $lightThemeShot -TopFraction 0.18
+            $welcomeLumFull = Get-PngAverageLuminance -Path $welcomeShot
+            $lightLumFull = Get-PngAverageLuminance -Path $lightThemeShot
             Write-Host "       E2E-11 light-theme SHA-256: $lightHash"
-            Write-Host "       E2E-11 luminance welcome=$welcomeLum light=$lightLum"
+            Write-Host "       E2E-11 luminance chrome welcome=$welcomeLum light=$lightLum (full welcome=$welcomeLumFull light=$lightLumFull)"
 
             $visualChanged = ($null -ne $lightHash) -and ($lightHash -ne $baselineFor11) -and ($lightHash -ne $welcomeHashFor10)
             $lumDelta = if (($null -ne $welcomeLum) -and ($null -ne $lightLum)) { $lightLum - $welcomeLum } else { 0 }
-            $lumOk = $lumDelta -ge 12.0
+            $lumDeltaFull = if (($null -ne $welcomeLumFull) -and ($null -ne $lightLumFull)) { $lightLumFull - $welcomeLumFull } else { 0 }
+            $lumOk = ($lumDelta -ge 12.0) -or ($lumDeltaFull -ge 12.0)
 
             if (-not $visualChanged) {
                 $e2e11Detail = "light theme PNG hash unchanged vs baseline (sha=$lightHash)"
             }
             elseif (-not $lumOk) {
-                $e2e11Detail = "hash changed but luminance delta too small (welcome=$welcomeLum light=$lightLum delta=$lumDelta)"
+                $e2e11Detail = "hash changed but luminance delta too small (chrome delta=$lumDelta full delta=$lumDeltaFull)"
             }
             else {
                 $e2e11Ok = $true

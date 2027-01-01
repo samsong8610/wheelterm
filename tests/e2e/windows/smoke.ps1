@@ -317,7 +317,10 @@ function Get-FileSha256Hex {
 }
 
 function Get-PngAverageLuminance {
-    param([string]$Path)
+    param(
+        [string]$Path,
+        [double]$TopFraction = 1.0
+    )
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
     Add-Type -AssemblyName System.Drawing
     $bmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path -LiteralPath $Path).Path)
@@ -325,11 +328,13 @@ function Get-PngAverageLuminance {
         $w = $bmp.Width
         $h = $bmp.Height
         if ($w -le 0 -or $h -le 0) { return $null }
+        $topFraction = [Math]::Max(0.05, [Math]::Min(1.0, $TopFraction))
+        $maxY = [int]([Math]::Ceiling($h * $topFraction))
         $stepX = [Math]::Max(1, [int]($w / 64))
-        $stepY = [Math]::Max(1, [int]($h / 64))
+        $stepY = [Math]::Max(1, [int]($maxY / 24))
         $sum = 0.0
         $count = 0
-        for ($y = 0; $y -lt $h; $y += $stepY) {
+        for ($y = 0; $y -lt $maxY; $y += $stepY) {
             for ($x = 0; $x -lt $w; $x += $stepX) {
                 $c = $bmp.GetPixel($x, $y)
                 if ($c.A -lt 8) { continue }
