@@ -355,8 +355,7 @@ impl InWindowMenuBar {
                 String::new(),
             )
         });
-        let rows: Vec<(String, MenuAction, String)> =
-            static_items.chain(custom_items).collect();
+        let rows: Vec<(String, MenuAction, String)> = static_items.chain(custom_items).collect();
         div()
             .absolute()
             .left(px(left))

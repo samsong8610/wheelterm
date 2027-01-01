@@ -36,7 +36,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 anyhow.workspace = true
 zip.workspace = true
 toml = "0.8"
-rfd = { version = "0.15", optional = true, default-features = false }
+rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal"] }
 
 [features]
 default = []

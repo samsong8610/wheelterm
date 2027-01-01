@@ -2475,27 +2475,25 @@ impl Render for AppState {
             .then(|| self.open_menu_index)
             .flatten()
             .map(|idx| {
-                {
-                    let extra_themes = if idx == 3 {
-                        self.theme_loader
-                            .catalog()
-                            .iter()
-                            .filter(|e| !e.builtin)
-                            .map(|e| format!("Theme: {}", e.display_name))
-                            .collect::<Vec<_>>()
-                    } else {
-                        Vec::new()
-                    };
-                    InWindowMenuBar::render_dropdown(
-                        idx,
-                        &self.keymap,
-                        &extra_themes,
-                        cx,
-                        |this, action, window, cx| {
-                            this.handle_menu_action(action, window, cx);
-                        },
-                    )
-                }
+                let extra_themes = if idx == 3 {
+                    self.theme_loader
+                        .catalog()
+                        .iter()
+                        .filter(|e| !e.builtin)
+                        .map(|e| format!("Theme: {}", e.display_name))
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                InWindowMenuBar::render_dropdown(
+                    idx,
+                    &self.keymap,
+                    &extra_themes,
+                    cx,
+                    |this, action, window, cx| {
+                        this.handle_menu_action(action, window, cx);
+                    },
+                )
             });
         let toolbar = MainToolbar::render(&self.keymap, sync_on, cx, |this, action, window, cx| {
             this.handle_toolbar_action(action, window, cx);
