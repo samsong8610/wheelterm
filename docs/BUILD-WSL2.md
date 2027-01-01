@@ -66,9 +66,10 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nasm
 cargo install cargo-xwin
 rustup target add x86_64-pc-windows-msvc
 
-# 交叉链接（从 WSL2 Linux 主机）
+# 交叉链接（从 WSL2 Linux 主机；debug / release 均可，无需手设 GPUI_SHADERS_DIR）
 cd /path/to/wheelterm
 cargo xwin build -p wheelterm-app --features gui --target x86_64-pc-windows-msvc --release
+# debug 示例：cargo xwin build -p wheelterm-app --features gui --target x86_64-pc-windows-msvc
 ```
 
 `nasm` 为 `aws-lc-sys` 在 `x86_64-pc-windows-msvc` 交叉编译时生成汇编所必需。若暂时无法安装 `nasm`，可临时设置 `AWS_LC_SYS_NO_ASM=1`（性能略差，仅作权宜之计）：
@@ -83,38 +84,34 @@ AWS_LC_SYS_NO_ASM=1 cargo xwin build -p wheelterm-app --features gui --target x8
 
 ### 2.1.1 `gpui_renderer_d3d11` 着色器与 WSL2 交叉编译（重要）
 
-GPUI 在 Windows 上通过 `gpui_renderer_d3d11` 使用 **预编译 HLSL（`.cso`）**。其 `build.rs` 行为如下：
+GPUI 在 Windows 上通过 `gpui_renderer_d3d11` 使用 **预编译 HLSL（`.cso`）**。其 `build.rs` 在 **目标 OS 为 Windows** 时才会嵌入着色器；在 Linux/macOS 上编译其他目标时早退，不受影响。
 
-| 构建 host | Profile | 行为 |
-|-----------|---------|------|
+**本仓库默认零配置**：`assets/d3d11-shaders/0.3.0/` 内含 `gpui_renderer_d3d11` **0.3.0** 对应的 **16** 个由 `fxc.exe` 在 Windows 上编译的真实 `.cso`；根目录 [`.cargo/config.toml`](../.cargo/config.toml) 将 `GPUI_SHADERS_DIR` 指向该目录。因此在 WSL2 内执行：
+
+```bash
+cargo xwin build -p wheelterm-app --features gui --target x86_64-pc-windows-msvc
+cargo xwin build -p wheelterm-app --features gui --target x86_64-pc-windows-msvc --release
+```
+
+**无需**再手动导出 `GPUI_SHADERS_DIR`，即可产出可在 Windows 11 真机创建 D3D11 渲染器的 GUI 包。单元测试 `vendored_d3d11_shaders_exist_with_dxbc_magic` 会校验这 16 个文件存在且以 `DXBC` 魔数开头。
+
+| 构建 host | Profile | 未设置 `GPUI_SHADERS_DIR` 时的行为 |
+|-----------|---------|-------------------------------------|
 | **Windows** | debug / release | 调用 Windows SDK 的 `fxc.exe` 编译 `shaders.hlsl` |
-| **Linux（含 WSL2）** | **release** | **编译期 `panic`**，除非设置 `GPUI_SHADERS_DIR`（见下） |
-| **Linux（含 WSL2）** | **debug** | 写入 **空占位** `.cso`；`cargo check`/链接可通过，但 **真机运行无法创建 D3D11 渲染器** |
+| **Linux（含 WSL2）** | **release** | **编译期 `panic`** |
+| **Linux（含 WSL2）** | **debug** | 写入 **空占位** `.cso`（无法真机渲染） |
 
-占位 debug 产物在运行时会在 `shader_bytes()` 处失败，典型原因链中包含：
+若覆盖或取消 `.cargo/config.toml` 中的 `GPUI_SHADERS_DIR`，则回落到上表行为。占位或缺失着色器在运行时会失败，典型原因链：
 
 `Creating DirectX renderer` → `Creating DirectX render pipelines` → **`gpui_renderer_d3d11 was built without compiled shaders; see build.rs`**
 
-**Release 交叉编译推荐流程**（在 WSL2 内产可在 Windows 11 真机运行的 GUI 包）：
+**升级 `gpui` / `gpui_renderer_d3d11` 后重新导向着色器**：
 
-1. 在 **Windows 原生**（或能运行 `fxc.exe` 的环境）先构建一次依赖，收集着色器目录：
+1. 在 GitHub 上对默认分支合并包含 [`.github/workflows/export-d3d11-shaders.yml`](../.github/workflows/export-d3d11-shaders.yml) 的变更后，在 Actions 中手动运行 **Export D3D11 shaders**（`workflow_dispatch`；该工作流文件须已存在于 **master** 才能从 CLI/API 触发）。
+2. 工作流会在 `windows-latest` 上暂时移走仓库 `.cargo/config.toml`，用 `fxc.exe` 重新编译并上传 artifact；下载后解压全部 `*.cso` 到 `assets/d3d11-shaders/<新版本>/`（例如 `0.4.0`）。
+3. 更新 `.cargo/config.toml` 中 `GPUI_SHADERS_DIR` 的 `value` 指向新目录，并更新 `wheelterm-core` 中 `d3d11_shader_assets` 测试里的版本常量与文件名列表（须与上游 `build.rs` 一致）。
 
-   ```powershell
-   cargo build -p gpui_renderer_d3d11 --target x86_64-pc-windows-msvc --release
-   # 着色器在类似路径（$HASH 为 Cargo 构建目录哈希）：
-   # target\x86_64-pc-windows-msvc\release\build\gpui_renderer_d3d11-<hash>\out\
-   ```
-
-2. 将该 `out` 目录下全部 `*_vs.cso` / `*_ps.cso`（共 16 个）复制到 WSL2 可访问路径，例如 `/mnt/c/dev/gpui-d3d11-shaders`。
-
-3. 在 WSL2 内 **release** 交叉构建时导出环境变量：
-
-   ```bash
-   export GPUI_SHADERS_DIR=/mnt/c/dev/gpui-d3d11-shaders
-   cargo xwin build -p wheelterm-app --features gui --target x86_64-pc-windows-msvc --release
-   ```
-
-可选：`GPUI_FXC_PATH` 指向 `fxc.exe` 仅在 **Windows host** 上编译 shader 时有效；Linux/WSL2 上 **没有** `fxc.exe`，不能单靠该变量在 WSL2 内编译 shader。
+`GPUI_FXC_PATH` 仅在 **Windows host** 本地用 `fxc.exe` 编译时有效；WSL2/Linux 上不能单靠该变量编译着色器。
 
 ### 2.1.2 真机仍报 `Creating DirectX renderer` 时的排查
 
@@ -122,7 +119,7 @@ GPUI 在 Windows 上通过 `gpui_renderer_d3d11` 使用 **预编译 HLSL（`.cso
 
 | 下层 context | 含义与应对 |
 |--------------|------------|
-| `Creating DirectX render pipelines` + shader/空字节 | 仍为 **未嵌入 shader** 的 debug 交叉产物 → 用上一节 release + `GPUI_SHADERS_DIR` 或 Windows 原生 release 构建 |
+| `Creating DirectX render pipelines` + shader/空字节 | **未嵌入 shader**（例如删除了 `.cargo/config.toml` 且为 WSL2 debug 交叉）→ 使用仓库默认配置或 release + `GPUI_SHADERS_DIR` |
 | `Creating DirectComposition` / `Setting swap chain for DirectComposition` | RDP、旧驱动或合成器问题 → 设置 `GPUI_DISABLE_DIRECT_COMPOSITION=1`（或 `true`）后重试 |
 | `CreateSwapChainForComposition` / `CreateSwapChainForHwnd`（HRESULT） | 显示器/GPU 策略 → 更新显卡驱动；远程桌面可试禁用 DirectComposition |
 | `Creating DXGI device` | DXGI 设备封装失败 → 同上，或检查多 GPU 默认适配器 |

@@ -4,9 +4,6 @@ name: Export D3D11 shaders
 
 on:
   workflow_dispatch:
-  # TEMPORARY: remove before final PR — triggers on feature branch push to produce artifacts.
-  push:
-    branches: [cursor/wsl2-d3d11-shaders-u7-a6ac]
 
 env:
   CARGO_TERM_COLOR: always

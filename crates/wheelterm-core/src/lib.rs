@@ -34,4 +34,6 @@ pub use transport::{
 pub use tunnel::{DynamicTunnel, LocalTunnel, RemoteTunnel, TunnelRule, TunnelSnapshot};
 
 #[cfg(test)]
+mod d3d11_shader_assets;
+#[cfg(test)]
 mod unit_tests;
