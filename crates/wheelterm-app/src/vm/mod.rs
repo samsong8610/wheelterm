@@ -12,6 +12,7 @@ mod host_key_confirm;
 mod keymap_registry;
 mod layout_restore;
 mod lock_screen;
+mod modal_focus;
 mod paste_confirm;
 mod profile_editor;
 mod session_tree;
@@ -48,13 +49,19 @@ pub use host_key_confirm::{
     ApprovedFingerprintVerifier, HostKeyAction, HostKeyConfirmController, HostKeyModal,
 };
 pub use keymap_registry::{
-    palette_action_for, GpuiModifiers, KeyChord, KeymapAction, KeymapPresetId, KeymapRegistry,
-    KeymapScope, PtyKeyDisposition,
+    palette_action_for, GpuiModifiers, KeyChord, KeymapAction, KeymapExport, KeymapImportError,
+    KeymapPresetId, KeymapRegistry, KeymapScope, PtyKeyDisposition,
 };
 pub use layout_restore::{
-    LayoutRestoreController, PersistedWorkspace, ReconnectPolicy, WORKSPACE_SCHEMA_VERSION,
+    LayoutRestoreController, PersistedWorkspace, ReconnectPolicy, UiPreferences,
+    WORKSPACE_SCHEMA_VERSION,
 };
 pub use lock_screen::{LockScreenConfig, LockScreenController, LockUnlockOutcome};
+pub use modal_focus::{
+    modal_blocks_global_shortcuts, on_modal_enter, on_modal_escape, resolve_active_modal,
+    ActiveModal, ModalEnterOutcome, ModalEscapeOutcome, ModalStackInputs, MODAL_CARD_RADIUS_PX,
+    MODAL_SCRIM_OPACITY,
+};
 pub use paste_confirm::{PasteConfirmController, PasteConfirmView};
 pub use profile_editor::{
     default_ssh_draft, MemorySecretStore, ProfileEditorService, SshAuthMethod, SshProfileDraft,
@@ -71,11 +78,17 @@ pub use shell_layout::{
     main_area_fraction, MIN_MAIN_AREA_FRACTION, SIDE_RAIL_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
 };
 pub use ssh_config_import::SshConfigImportModel;
-pub use status_bar::{status_bar_left_text, status_bar_right_segments, truncate_status_end};
+pub use status_bar::{
+    status_bar_center_metrics, status_bar_left_text, status_bar_right_segments, truncate_status_end,
+};
 pub use sync_input::{SyncGroupId, SyncIndicator, SyncInputRegistry};
 pub use tab_render_policy::{TabRenderCoordinator, TabRenderMode};
 pub use terminal_interaction::{SearchMode, TerminalInteractionState};
-pub use theme_tokens::{AnsiPalette, Rgb01, ThemeLoader, UiShellTokens, WheelTermTheme};
+pub use theme_tokens::{
+    import_theme_file, parse_color_string, AnsiPalette, ResolvedTheme, Rgb01, ThemeCatalogEntry,
+    ThemeImportError, ThemeLoader, ThemeParseError, ThemeSelection, UiShellTokens, WheelTermTheme,
+    WHEELTERM_DARK_ID, WHEELTERM_LIGHT_ID,
+};
 pub use transport_connect::{connect_and_open_terminal, registry_with_transports};
 pub use transport_profiles::{
     local_shell_draft_from_profile, serial_draft_from_profile, LocalShellProfileDraft,

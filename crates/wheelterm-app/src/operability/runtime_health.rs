@@ -58,19 +58,20 @@ impl RuntimeHealthSnapshot {
         }
     }
 
-    pub fn status_bar_summary(&self) -> String {
+    /// Center status-bar metrics only (no transient left-line notices).
+    pub fn status_bar_metrics(&self) -> String {
         format!(
-            "SSH:{} ch:{} tunnels:{} | {} | {}",
+            "SSH:{} ch:{} tunnels:{} | {}",
             self.active_ssh_connections,
             self.active_terminal_channels,
             self.active_tunnels,
             self.log_level,
-            if self.last_notice.is_empty() {
-                "ok"
-            } else {
-                self.last_notice.as_str()
-            }
         )
+    }
+
+    #[deprecated(note = "use status_bar_metrics for the status bar center strip")]
+    pub fn status_bar_summary(&self) -> String {
+        self.status_bar_metrics()
     }
 
     pub fn lines_for_display(&self) -> Vec<String> {
@@ -131,7 +132,8 @@ mod tests {
         assert_eq!(snap.active_tunnels, 1);
         assert_eq!(snap.tunnel_bytes_sent, 100);
         assert_eq!(snap.disconnect_count, 4);
-        assert!(snap.status_bar_summary().contains("SSH:2"));
+        assert!(snap.status_bar_metrics().contains("SSH:2"));
+        assert!(!snap.status_bar_metrics().contains("test warning"));
         assert!(snap
             .lines_for_display()
             .iter()

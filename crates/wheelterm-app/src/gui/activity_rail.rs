@@ -5,7 +5,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::{div, px, MouseButton};
 
 use crate::gui::chrome_icons::ACTIVITY_RAIL_ICONS;
-use crate::vm::{ActivityRailView, WheelTermTheme, ACTIVITY_RAIL_WIDTH_PX};
+use gpui_kit::component::ActiveTheme as _;
+
+use crate::vm::{ActivityRailView, ACTIVITY_RAIL_WIDTH_PX};
 
 pub struct ActivityRail;
 
@@ -20,8 +22,8 @@ impl ActivityRail {
     where
         State: 'static,
     {
-        let tokens = WheelTermTheme::wheelterm_dark().ui;
-        let rail_bg = token_bg(tokens.activity_rail, cx);
+        let theme = cx.theme();
+        let rail_bg = theme.secondary;
         let buttons = [
             (
                 ActivityRailView::Sessions,
@@ -44,7 +46,7 @@ impl ActivityRail {
             .flex_col()
             .bg(rail_bg)
             .border_r_1()
-            .border_color(token_bg(tokens.border, cx))
+            .border_color(theme.border)
             .children(buttons.into_iter().map(|(view, icon, id)| {
                 let is_active = active == view;
                 div()
@@ -55,15 +57,11 @@ impl ActivityRail {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .bg(if is_active {
-                        token_bg(tokens.primary, cx)
-                    } else {
-                        rail_bg
-                    })
+                    .bg(if is_active { theme.primary } else { rail_bg })
                     .child(Icon::new(icon).text_color(if is_active {
-                        token_bg(tokens.primary_foreground, cx)
+                        theme.primary_foreground
                     } else {
-                        token_bg(tokens.muted_foreground, cx)
+                        theme.muted_foreground
                     }))
                     .on_mouse_down(MouseButton::Left, {
                         let on_select = on_select.clone();
@@ -71,8 +69,4 @@ impl ActivityRail {
                     })
             }))
     }
-}
-
-fn token_bg(token: crate::vm::Rgb01, cx: &gpui_kit::App) -> gpui_kit::Hsla {
-    super::ui_theme::hsla_from_rgb01(token, cx)
 }

@@ -25,6 +25,17 @@ pub enum PaletteAction {
     SetLogLevelInfo,
     SetLogLevelDebug,
     SetLogLevelTrace,
+    ThemeWheelTermDark,
+    ThemeWheelTermLight,
+    ImportCustomTheme,
+    OpenThemesFolder,
+    KeymapPresetWheelTermDefault,
+    KeymapPresetVsCode,
+    KeymapPresetZed,
+    KeymapPresetVisualStudio,
+    KeymapPresetEclipse,
+    ExportKeymapJson,
+    ImportKeymapJson,
 }
 
 #[derive(Debug, Clone)]
@@ -155,6 +166,61 @@ impl CommandPalette {
                 action: PaletteAction::SetLogLevelTrace,
                 label: "Log Level: Trace",
                 keywords: "logging tracing level trace",
+            },
+            CommandEntry {
+                action: PaletteAction::ThemeWheelTermDark,
+                label: "Theme: WheelTerm Dark",
+                keywords: "appearance color dark theme",
+            },
+            CommandEntry {
+                action: PaletteAction::ThemeWheelTermLight,
+                label: "Theme: WheelTerm Light",
+                keywords: "appearance color light theme",
+            },
+            CommandEntry {
+                action: PaletteAction::ImportCustomTheme,
+                label: "Import Custom Theme",
+                keywords: "theme json toml import",
+            },
+            CommandEntry {
+                action: PaletteAction::OpenThemesFolder,
+                label: "Open Themes Folder",
+                keywords: "theme directory folder",
+            },
+            CommandEntry {
+                action: PaletteAction::KeymapPresetWheelTermDefault,
+                label: "Keymap: WheelTerm Default",
+                keywords: "shortcuts keyboard preset",
+            },
+            CommandEntry {
+                action: PaletteAction::KeymapPresetVsCode,
+                label: "Keymap: VS Code",
+                keywords: "shortcuts keyboard preset vscode",
+            },
+            CommandEntry {
+                action: PaletteAction::KeymapPresetZed,
+                label: "Keymap: Zed",
+                keywords: "shortcuts keyboard preset zed",
+            },
+            CommandEntry {
+                action: PaletteAction::KeymapPresetVisualStudio,
+                label: "Keymap: Visual Studio",
+                keywords: "shortcuts keyboard preset visualstudio",
+            },
+            CommandEntry {
+                action: PaletteAction::KeymapPresetEclipse,
+                label: "Keymap: Eclipse",
+                keywords: "shortcuts keyboard preset eclipse",
+            },
+            CommandEntry {
+                action: PaletteAction::ExportKeymapJson,
+                label: "Export Keymap JSON",
+                keywords: "shortcuts keyboard export json",
+            },
+            CommandEntry {
+                action: PaletteAction::ImportKeymapJson,
+                label: "Import Keymap JSON",
+                keywords: "shortcuts keyboard import json",
             },
         ];
         Self {
