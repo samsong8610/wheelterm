@@ -559,6 +559,14 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    /// Use data-dir `themes/` in unit tests (avoids binding to the test executable path on Windows).
+    fn test_paths(root: std::path::PathBuf) -> WheeltermPaths {
+        WheeltermPaths {
+            root,
+            windows_readonly_exe_fallback: true,
+        }
+    }
+
     #[test]
     fn wheelterm_dark_has_full_ui_and_ansi_sets() {
         let theme = WheelTermTheme::wheelterm_dark();
@@ -581,7 +589,7 @@ mod tests {
     #[test]
     fn theme_loader_defaults_to_wheelterm_dark() {
         let dir = tempdir().unwrap();
-        let paths = WheeltermPaths::with_root(dir.path().to_path_buf());
+        let paths = test_paths(dir.path().to_path_buf());
         let loader = ThemeLoader::default();
         assert_eq!(loader.active_theme(&paths).display_name, "WheelTerm Dark");
     }
@@ -589,14 +597,14 @@ mod tests {
     #[test]
     fn custom_json_partial_ui_falls_back_to_dark_base() {
         let dir = tempdir().unwrap();
-        let themes = dir.path().join("themes");
+        let paths = test_paths(dir.path().to_path_buf());
+        let themes = paths.themes_dir();
         fs::create_dir_all(&themes).unwrap();
         fs::write(
             themes.join("accent-only.json"),
             r##"{"name":"Accent Tweaks","base":"dark","ui":{"primary":"#ff00ff"}}"##,
         )
         .unwrap();
-        let paths = WheeltermPaths::with_root(dir.path().to_path_buf());
         let mut loader = ThemeLoader::with_selection("accent-only");
         loader.refresh_catalog(&paths);
         let resolved = loader.active_theme(&paths);
@@ -610,14 +618,14 @@ mod tests {
     #[test]
     fn custom_toml_uses_light_base() {
         let dir = tempdir().unwrap();
-        let themes = dir.path().join("themes");
+        let paths = test_paths(dir.path().to_path_buf());
+        let themes = paths.themes_dir();
         fs::create_dir_all(&themes).unwrap();
         fs::write(
             themes.join("soft.toml"),
             "name = \"Soft Light\"\nbase = \"light\"\n[ui]\nbackground = \"#fafafa\"\n",
         )
         .unwrap();
-        let paths = WheeltermPaths::with_root(dir.path().to_path_buf());
         let loader = ThemeLoader::with_selection("soft");
         let resolved = loader.active_theme(&paths);
         assert_eq!(resolved.ui.background, Rgb01::from_hex(0xfafafa));
@@ -630,10 +638,10 @@ mod tests {
     #[test]
     fn invalid_custom_file_skipped_in_catalog_scan() {
         let dir = tempdir().unwrap();
-        let themes = dir.path().join("themes");
+        let paths = test_paths(dir.path().to_path_buf());
+        let themes = paths.themes_dir();
         fs::create_dir_all(&themes).unwrap();
         fs::write(themes.join("broken.json"), "{not json").unwrap();
-        let paths = WheeltermPaths::with_root(dir.path().to_path_buf());
         let mut loader = ThemeLoader::default();
         loader.refresh_catalog(&paths);
         assert!(!loader.catalog().iter().any(|e| e.id == "broken"));
@@ -642,12 +650,12 @@ mod tests {
     #[test]
     fn import_theme_round_trip() {
         let dir = tempdir().unwrap();
-        let themes = dir.path().join("themes");
+        let paths = test_paths(dir.path().to_path_buf());
+        let themes = paths.themes_dir();
         let src = dir.path().join("my-theme.json");
         fs::write(&src, r##"{"base":"dark","ui":{"border":"#123456"}}"##).unwrap();
         let id = import_theme_file(&src, &themes).unwrap();
         assert_eq!(id, "my-theme");
-        let paths = WheeltermPaths::with_root(dir.path().to_path_buf());
         let loader = ThemeLoader::with_selection(&id);
         assert_eq!(
             loader.active_theme(&paths).ui.border,
