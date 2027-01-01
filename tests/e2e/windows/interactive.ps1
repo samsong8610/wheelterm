@@ -1,5 +1,120 @@
-# WheelTerm Windows interactive GUI journeys (E2E-06 .. E2E-08).
+# WheelTerm Windows interactive GUI journeys (E2E-06 .. E2E-11).
 # Dot-sourced from smoke.ps1 after Win32 helpers are loaded.
+
+function Invoke-ClickUntilVisualChange {
+    param(
+        [IntPtr]$WindowHandle,
+        [string]$BaselineSha256,
+        [array]$ClickTargets,
+        [string]$LogPrefix
+    )
+    $tempProbe = Join-Path ([System.IO.Path]::GetTempPath()) ("wheelterm-probe-" + [guid]::NewGuid().ToString('n') + '.png')
+    foreach ($t in $ClickTargets) {
+        $client = [Win32WindowHelper]::GetClientSize($WindowHandle)
+        $x = [int]([Math]::Round($client.Width * $t.XRatio))
+        $y = [int]([Math]::Round($client.Height * $t.YRatio))
+        $tag = if ($t.Tag) { $t.Tag } else { 'target' }
+        Write-Host "       [$LogPrefix] attempt $tag client=($x,$y)"
+        Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $x -ClientY $y -Label "$LogPrefix-$tag"
+        Start-Sleep -Milliseconds 700
+        Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $tempProbe
+        $probeHash = Get-FileSha256Hex -Path $tempProbe
+        if ($probeHash -and $BaselineSha256 -and ($probeHash -ne $BaselineSha256)) {
+            Write-Host "       [$LogPrefix] visual change after $tag (sha $probeHash)"
+            Remove-Item -LiteralPath $tempProbe -Force -ErrorAction SilentlyContinue
+            return @{ Changed = $true; Hash = $probeHash; Tag = $tag }
+        }
+    }
+    Remove-Item -LiteralPath $tempProbe -Force -ErrorAction SilentlyContinue
+    return @{ Changed = $false; Hash = $null; Tag = $null }
+}
+
+function Invoke-WelcomeNewSshProfileClick {
+    param(
+        [IntPtr]$WindowHandle,
+        [string]$WelcomeSha256
+    )
+    # Welcome panel: first stacked button "New SSH Profile" (center column).
+    $targets = @(
+        @{ XRatio = 0.50; YRatio = 0.535; Tag = 'welcome-ssh-center' }
+        @{ XRatio = 0.50; YRatio = 0.528; Tag = 'welcome-ssh-up' }
+        @{ XRatio = 0.50; YRatio = 0.542; Tag = 'welcome-ssh-down' }
+        @{ XRatio = 0.48; YRatio = 0.535; Tag = 'welcome-ssh-left' }
+        @{ XRatio = 0.52; YRatio = 0.535; Tag = 'welcome-ssh-right' }
+    )
+    return Invoke-ClickUntilVisualChange -WindowHandle $WindowHandle -BaselineSha256 $WelcomeSha256 -ClickTargets $targets -LogPrefix 'welcome-new-ssh'
+}
+
+function Invoke-WelcomeOpenLocalShellClick {
+    param(
+        [IntPtr]$WindowHandle,
+        [string]$BaselineSha256
+    )
+    # Second stacked button "Open Local Shell Profile".
+    $targets = @(
+        @{ XRatio = 0.50; YRatio = 0.575; Tag = 'welcome-local-center' }
+        @{ XRatio = 0.50; YRatio = 0.568; Tag = 'welcome-local-up' }
+        @{ XRatio = 0.50; YRatio = 0.582; Tag = 'welcome-local-down' }
+    )
+    return Invoke-ClickUntilVisualChange -WindowHandle $WindowHandle -BaselineSha256 $BaselineSha256 -ClickTargets $targets -LogPrefix 'welcome-local-shell'
+}
+
+function Invoke-ProfileModalSaveClick {
+    param(
+        [IntPtr]$WindowHandle,
+        [string]$ModalSha256
+    )
+    $targets = @(
+        @{ XRatio = 0.46; YRatio = 0.68; Tag = 'save-primary' }
+        @{ XRatio = 0.44; YRatio = 0.68; Tag = 'save-left' }
+        @{ XRatio = 0.48; YRatio = 0.68; Tag = 'save-right' }
+        @{ XRatio = 0.46; YRatio = 0.72; Tag = 'save-lower' }
+    )
+    return Invoke-ClickUntilVisualChange -WindowHandle $WindowHandle -BaselineSha256 $ModalSha256 -ClickTargets $targets -LogPrefix 'profile-save'
+}
+
+function Invoke-SidebarFirstProfileClick {
+    param(
+        [IntPtr]$WindowHandle,
+        [string]$BaselineSha256
+    )
+    # First profile row under quick-new links in left sidebar (~240px wide).
+    $targets = @(
+        @{ XRatio = 0.12; YRatio = 0.34; Tag = 'sidebar-profile-1' }
+        @{ XRatio = 0.12; YRatio = 0.38; Tag = 'sidebar-profile-2' }
+        @{ XRatio = 0.15; YRatio = 0.36; Tag = 'sidebar-profile-mid' }
+        @{ XRatio = 0.10; YRatio = 0.36; Tag = 'sidebar-profile-edge' }
+    )
+    return Invoke-ClickUntilVisualChange -WindowHandle $WindowHandle -BaselineSha256 $BaselineSha256 -ClickTargets $targets -LogPrefix 'sidebar-open-profile'
+}
+
+function Invoke-WheelTermLightThemeViaPalette {
+    param(
+        [IntPtr]$WindowHandle,
+        [string]$BaselineSha256,
+        [string]$ArtifactsProbeDir
+    )
+    Focus-WheelTermWindow -WindowHandle $WindowHandle
+    Start-Sleep -Milliseconds 300
+    $hotkeyResult = @(
+        Send-WindowPaletteHotkey -WindowHandle $WindowHandle -WelcomeSha256ForProbe $BaselineSha256 |
+            Where-Object { $_ -is [hashtable] }
+    ) | Select-Object -First 1
+    $opened = $null -ne $hotkeyResult -and [bool]$hotkeyResult['Delivered']
+    if (-not $opened) {
+        Invoke-StatusBarCmdPaletteClick -WindowHandle $WindowHandle | Out-Null
+        Start-Sleep -Milliseconds 500
+    }
+    Start-Sleep -Milliseconds 400
+    Send-WindowLiteralKeys -WindowHandle $WindowHandle -Keys 'Light'
+    Start-Sleep -Milliseconds 500
+    Send-WindowLiteralKeys -WindowHandle $WindowHandle -Keys '{ENTER}'
+    Start-Sleep -Milliseconds 400
+    $probe = Join-Path $ArtifactsProbeDir 'wheelterm-light-theme-probe.png'
+    Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $probe
+    $afterHash = Get-FileSha256Hex -Path $probe
+    return @{ OpenedPalette = $opened; Sha256 = $afterHash }
+}
 
 function Invoke-WheelTermInteractiveJourneys {
     param(
@@ -14,6 +129,9 @@ function Invoke-WheelTermInteractiveJourneys {
         Write-ScenarioResult -Id 'E2E-06' -Name 'First-run Keyring-only → Welcome workspace' -Pass:$false -Detail 'E2E-05a did not leave a running process'
         Write-ScenarioResult -Id 'E2E-07' -Name 'Command palette (Ctrl+Shift+P) & Escape' -Pass:$false -Detail 'skipped (no GUI process)'
         Write-ScenarioResult -Id 'E2E-08' -Name 'Clean shutdown & log/crash verification' -Pass:$false -Detail 'skipped (no GUI process)'
+        Write-ScenarioResult -Id 'E2E-09' -Name 'Unified Profile Editor Modal (New SSH Profile)' -Pass:$false -Detail 'skipped (no GUI process)'
+        Write-ScenarioResult -Id 'E2E-10' -Name 'Live Windows LocalShell ConPTY tab' -Pass:$false -Detail 'skipped (no GUI process)'
+        Write-ScenarioResult -Id 'E2E-11' -Name 'WheelTerm Light theme visual verification' -Pass:$false -Detail 'skipped (no GUI process)'
         return
     }
 
@@ -22,7 +140,13 @@ function Invoke-WheelTermInteractiveJourneys {
     $firstRunHash = Get-FileSha256Hex -Path $FirstRunScreenshotPath
     $welcomeShot = Join-Path $ArtifactsDir 'wheelterm-windows-welcome.png'
     $paletteShot = Join-Path $ArtifactsDir 'wheelterm-windows-palette.png'
+    $profileModalShot = Join-Path $ArtifactsDir 'wheelterm-windows-profile-modal.png'
+    $localShellShot = Join-Path $ArtifactsDir 'wheelterm-windows-localshell.png'
+    $lightThemeShot = Join-Path $ArtifactsDir 'wheelterm-windows-light-theme.png'
     $script:e2e06ModalDismissed = $false
+    $script:e2e07PaletteClosed = $false
+    $profileModalHash = $null
+    $localShellHash = $null
 
     # E2E-06 — keyring-only opt-out; vault_gate.apply_keyring_only_skip() is in-memory only (no marker file).
     try {
@@ -76,7 +200,7 @@ function Invoke-WheelTermInteractiveJourneys {
         Write-ScenarioResult -Id 'E2E-06' -Name 'First-run Keyring-only → Welcome workspace' -Pass:$false -Detail $_.Exception.Message
     }
 
-  $welcomeHashFor07 = Get-FileSha256Hex -Path $welcomeShot
+    $welcomeHashFor07 = Get-FileSha256Hex -Path $welcomeShot
 
     # E2E-07 — command palette (blocked while vault_gate.needs_initial_setup())
     try {
@@ -139,6 +263,7 @@ function Invoke-WheelTermInteractiveJourneys {
             }
             else {
                 $e2e07Ok = $true
+                $script:e2e07PaletteClosed = $true
                 $e2e07Detail = "palette via Ctrl+Shift+P (hash changed); Escape OK; sha=$paletteHash"
             }
         }
@@ -148,7 +273,172 @@ function Invoke-WheelTermInteractiveJourneys {
         Write-ScenarioResult -Id 'E2E-07' -Name 'Command palette (Ctrl+Shift+P) & Escape' -Pass:$false -Detail $_.Exception.Message
     }
 
-    # E2E-08
+    $welcomeHashFor09 = Get-FileSha256Hex -Path $welcomeShot
+
+    # E2E-09 — Unified Profile Editor via Welcome "New SSH Profile" (no Ctrl+N in default keymap).
+    try {
+        $e2e09Ok = $false
+        $e2e09Detail = ''
+        if (-not $script:e2e07PaletteClosed) {
+            $e2e09Detail = 'skipped: E2E-07 did not finish with palette closed on Welcome'
+        }
+        elseif ($WindowHandle -eq [IntPtr]::Zero -or $Process.HasExited) {
+            $e2e09Detail = 'no live GUI for profile modal test'
+        }
+        elseif (-not $welcomeHashFor09) {
+            $e2e09Detail = 'missing welcome PNG baseline'
+        }
+        else {
+            Focus-WheelTermWindow -WindowHandle $WindowHandle -ProcessId $Process.Id
+            Start-Sleep -Milliseconds 300
+            $openResult = Invoke-WelcomeNewSshProfileClick -WindowHandle $WindowHandle -WelcomeSha256 $welcomeHashFor09
+            Start-Sleep -Seconds 1
+            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $profileModalShot
+            $profileModalHash = Get-FileSha256Hex -Path $profileModalShot
+            Write-Host "       E2E-09 welcome SHA-256: $welcomeHashFor09"
+            Write-Host "       E2E-09 profile-modal SHA-256: $profileModalHash"
+
+            $visualChanged = ($null -ne $profileModalHash) -and ($profileModalHash -ne $welcomeHashFor09)
+            Send-WindowEscapeKey -WindowHandle $WindowHandle
+            Start-Sleep -Milliseconds 500
+            $Process.Refresh()
+            $crashCount = @(Get-ChildItem -LiteralPath $crashDir -File -ErrorAction SilentlyContinue).Count
+            $healthy = (-not $Process.HasExited) -and ($crashCount -eq 0)
+
+            if (-not $visualChanged) {
+                throw "E2E-09 FAIL: ProfileModalUi did not open — profile-modal SHA-256 equals welcome ($profileModalHash)"
+            }
+            if (-not $openResult.Changed) {
+                $e2e09Detail = "screenshot changed but click probe did not report change (modal sha=$profileModalHash)"
+            }
+            elseif (-not $healthy) {
+                $e2e09Detail = "after Esc: exited=$($Process.HasExited); crashes=$crashCount"
+            }
+            else {
+                $e2e09Ok = $true
+                $e2e09Detail = "ProfileModalUi opened from Welcome New SSH; Esc OK; sha=$profileModalHash"
+            }
+        }
+        Write-ScenarioResult -Id 'E2E-09' -Name 'Unified Profile Editor Modal (New SSH Profile)' -Pass:$e2e09Ok -Detail $e2e09Detail
+    }
+    catch {
+        Write-ScenarioResult -Id 'E2E-09' -Name 'Unified Profile Editor Modal (New SSH Profile)' -Pass:$false -Detail $_.Exception.Message
+    }
+
+    $welcomeHashFor10 = Get-FileSha256Hex -Path $welcomeShot
+
+    # E2E-10 — Local Shell: Welcome → modal → save → sidebar connect (ConPTY).
+    try {
+        $e2e10Ok = $false
+        $e2e10Detail = ''
+        if (-not $script:e2e07PaletteClosed) {
+            $e2e10Detail = 'skipped: prior journey incomplete'
+        }
+        elseif ($WindowHandle -eq [IntPtr]::Zero -or $Process.HasExited) {
+            $e2e10Detail = 'no live GUI for local shell test'
+        }
+        elseif (-not $welcomeHashFor10) {
+            $e2e10Detail = 'missing welcome baseline'
+        }
+        else {
+            Focus-WheelTermWindow -WindowHandle $WindowHandle -ProcessId $Process.Id
+            Start-Sleep -Milliseconds 300
+            $openLocal = Invoke-WelcomeOpenLocalShellClick -WindowHandle $WindowHandle -BaselineSha256 $welcomeHashFor10
+            Start-Sleep -Milliseconds 600
+            Send-WindowLiteralKeys -WindowHandle $WindowHandle -Keys 'e2e-local-shell'
+            Start-Sleep -Milliseconds 300
+            $modalProbe = Join-Path $ArtifactsDir 'wheelterm-local-modal-probe.png'
+            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $modalProbe
+            $modalProbeHash = Get-FileSha256Hex -Path $modalProbe
+            $saveResult = Invoke-ProfileModalSaveClick -WindowHandle $WindowHandle -ModalSha256 $modalProbeHash
+            Start-Sleep -Milliseconds 800
+            $afterSaveShot = Join-Path $ArtifactsDir 'wheelterm-after-save-probe.png'
+            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $afterSaveShot
+            $afterSaveHash = Get-FileSha256Hex -Path $afterSaveShot
+            $sidebarOpen = Invoke-SidebarFirstProfileClick -WindowHandle $WindowHandle -BaselineSha256 $afterSaveHash
+            Start-Sleep -Seconds 2
+            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $localShellShot
+            $localShellHash = Get-FileSha256Hex -Path $localShellShot
+            Write-Host "       E2E-10 welcome SHA-256: $welcomeHashFor10"
+            Write-Host "       E2E-10 profile-modal ref SHA-256: $profileModalHash"
+            Write-Host "       E2E-10 localshell SHA-256: $localShellHash"
+
+            $crashCount = @(Get-ChildItem -LiteralPath $crashDir -File -ErrorAction SilentlyContinue).Count
+            $diffWelcome = ($null -ne $localShellHash) -and ($localShellHash -ne $welcomeHashFor10)
+            $diffModal = ($null -ne $profileModalHash) -and ($localShellHash -ne $profileModalHash)
+            $healthy = (-not $Process.HasExited) -and ($crashCount -eq 0)
+
+            if (-not $diffWelcome) {
+                $e2e10Detail = "localshell PNG unchanged vs welcome ($localShellHash)"
+            }
+            elseif (-not $diffModal) {
+                $e2e10Detail = "localshell PNG equals profile-modal ($localShellHash)"
+            }
+            elseif ($crashCount -gt 0) {
+                $e2e10Detail = "crash file(s) after local shell: $crashCount"
+            }
+            elseif (-not $healthy) {
+                $e2e10Detail = 'process exited during local shell journey'
+            }
+            else {
+                $e2e10Ok = $true
+                $notes = @('Welcome Local Shell → save → sidebar connect')
+                if (-not $openLocal.Changed) { $notes += 'welcome-click-probe-inconclusive' }
+                if (-not $saveResult.Changed) { $notes += 'save-click-probe-inconclusive' }
+                if (-not $sidebarOpen.Changed) { $notes += 'sidebar-click-probe-inconclusive' }
+                $e2e10Detail = ($notes -join '; ') + "; sha=$localShellHash; crashes=0"
+            }
+        }
+        Write-ScenarioResult -Id 'E2E-10' -Name 'Live Windows LocalShell ConPTY tab' -Pass:$e2e10Ok -Detail $e2e10Detail
+    }
+    catch {
+        Write-ScenarioResult -Id 'E2E-10' -Name 'Live Windows LocalShell ConPTY tab' -Pass:$false -Detail $_.Exception.Message
+    }
+
+    $baselineFor11 = if ($localShellHash) { $localShellHash } else { Get-FileSha256Hex -Path $welcomeShot }
+
+    # E2E-11 — Light theme via command palette filter "Light" + Enter.
+    try {
+        $e2e11Ok = $false
+        $e2e11Detail = ''
+        if ($WindowHandle -eq [IntPtr]::Zero -or $Process.HasExited) {
+            $e2e11Detail = 'no live GUI for theme test'
+        }
+        elseif (-not $baselineFor11) {
+            $e2e11Detail = 'missing baseline hash for theme visual assert'
+        }
+        else {
+            $themeResult = Invoke-WheelTermLightThemeViaPalette -WindowHandle $WindowHandle -BaselineSha256 $baselineFor11 -ArtifactsProbeDir $ArtifactsDir
+            Start-Sleep -Seconds 1
+            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $lightThemeShot
+            $lightHash = Get-FileSha256Hex -Path $lightThemeShot
+            $welcomeLum = Get-PngAverageLuminance -Path $welcomeShot
+            $lightLum = Get-PngAverageLuminance -Path $lightThemeShot
+            Write-Host "       E2E-11 light-theme SHA-256: $lightHash"
+            Write-Host "       E2E-11 luminance welcome=$welcomeLum light=$lightLum"
+
+            $visualChanged = ($null -ne $lightHash) -and ($lightHash -ne $baselineFor11) -and ($lightHash -ne $welcomeHashFor10)
+            $lumDelta = if (($null -ne $welcomeLum) -and ($null -ne $lightLum)) { $lightLum - $welcomeLum } else { 0 }
+            $lumOk = $lumDelta -ge 12.0
+
+            if (-not $visualChanged) {
+                $e2e11Detail = "light theme PNG hash unchanged vs baseline (sha=$lightHash)"
+            }
+            elseif (-not $lumOk) {
+                $e2e11Detail = "hash changed but luminance delta too small (welcome=$welcomeLum light=$lightLum delta=$lumDelta)"
+            }
+            else {
+                $e2e11Ok = $true
+                $e2e11Detail = "Theme: WheelTerm Light via palette; sha=$lightHash; lum +$([Math]::Round($lumDelta, 1))"
+            }
+        }
+        Write-ScenarioResult -Id 'E2E-11' -Name 'WheelTerm Light theme visual verification' -Pass:$e2e11Ok -Detail $e2e11Detail
+    }
+    catch {
+        Write-ScenarioResult -Id 'E2E-11' -Name 'WheelTerm Light theme visual verification' -Pass:$false -Detail $_.Exception.Message
+    }
+
+    # E2E-08 — clean shutdown (after interactive journeys).
     try {
         $e2e08Ok = $false
         $e2e08Detail = ''

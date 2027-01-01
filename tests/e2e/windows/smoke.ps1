@@ -1,4 +1,4 @@
-# WheelTerm Windows black-box product acceptance smoke tests (E2E-01 .. E2E-08).
+# WheelTerm Windows black-box product acceptance smoke tests (E2E-01 .. E2E-11).
 # Reusable on local Windows 11 and GitHub Actions windows-latest.
 #Requires -Version 7.0
 
@@ -314,6 +314,49 @@ function Get-FileSha256Hex {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Get-PngAverageLuminance {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    Add-Type -AssemblyName System.Drawing
+    $bmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path -LiteralPath $Path).Path)
+    try {
+        $w = $bmp.Width
+        $h = $bmp.Height
+        if ($w -le 0 -or $h -le 0) { return $null }
+        $stepX = [Math]::Max(1, [int]($w / 64))
+        $stepY = [Math]::Max(1, [int]($h / 64))
+        $sum = 0.0
+        $count = 0
+        for ($y = 0; $y -lt $h; $y += $stepY) {
+            for ($x = 0; $x -lt $w; $x += $stepX) {
+                $c = $bmp.GetPixel($x, $y)
+                if ($c.A -lt 8) { continue }
+                $sum += (0.299 * $c.R) + (0.587 * $c.G) + (0.114 * $c.B)
+                $count++
+            }
+        }
+        if ($count -eq 0) { return $null }
+        return $sum / $count
+    }
+    finally {
+        $bmp.Dispose()
+    }
+}
+
+function Send-WindowLiteralKeys {
+    param(
+        [IntPtr]$WindowHandle,
+        [string]$Keys
+    )
+    Initialize-Win32WindowHelpers
+    if ($WindowHandle -ne [IntPtr]::Zero) {
+        [void][Win32WindowHelper]::SetForegroundWindow($WindowHandle)
+        Start-Sleep -Milliseconds 120
+    }
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.SendKeys]::SendWait($Keys)
 }
 
 function Get-WindowGeometryLogLine {
@@ -925,7 +968,7 @@ finally {
     try { Remove-Item -LiteralPath $sandboxLocked.Root -Recurse -Force -ErrorAction SilentlyContinue } catch { }
 }
 
-# E2E-06 .. E2E-08 — interactive journeys on fresh-sandbox process
+# E2E-06 .. E2E-11 — interactive journeys on fresh-sandbox process
 . (Join-Path $PSScriptRoot 'interactive.ps1')
 try {
     Invoke-WheelTermInteractiveJourneys -Process $interactiveProc -WindowHandle $interactiveHwnd -SandboxRoot $sandboxFresh.Root -ArtifactsDir $artifactsFull -FirstRunScreenshotPath $firstRunShot
@@ -933,7 +976,10 @@ try {
 catch {
     Write-ScenarioResult -Id 'E2E-06' -Name 'First-run Keyring-only → Welcome workspace' -Pass:$false -Detail $_.Exception.Message
     Write-ScenarioResult -Id 'E2E-07' -Name 'Command palette (Ctrl+Shift+P) & Escape' -Pass:$false -Detail 'skipped due to interactive journey error'
-    Write-ScenarioResult -Id 'E2E-08' -Name 'Clean shutdown & log/crash verification' -Pass:$false -Detail $_.Exception.Message
+    Write-ScenarioResult -Id 'E2E-08' -Name 'Clean shutdown & log/crash verification' -Pass:$false -Detail 'skipped due to interactive journey error'
+    Write-ScenarioResult -Id 'E2E-09' -Name 'Unified Profile Editor Modal (New SSH Profile)' -Pass:$false -Detail 'skipped due to interactive journey error'
+    Write-ScenarioResult -Id 'E2E-10' -Name 'Live Windows LocalShell ConPTY tab' -Pass:$false -Detail 'skipped due to interactive journey error'
+    Write-ScenarioResult -Id 'E2E-11' -Name 'WheelTerm Light theme visual verification' -Pass:$false -Detail 'skipped due to interactive journey error'
 }
 
 Copy-SandboxLogsToArtifacts -SandboxRoot $sandboxFresh.Root -ArtifactsDir $artifactsFull
