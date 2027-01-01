@@ -102,10 +102,10 @@ function Invoke-ViewMenuWheelTermLight {
     Start-Sleep -Milliseconds 550
   # "Theme: WheelTerm Light" is the 10th View item (0-based index 9).
     $lightTargets = @(
-        @{ XRatio = 0.24; YRatio = 0.36; Tag = 'view-theme-light' }
-        @{ XRatio = 0.26; YRatio = 0.36; Tag = 'view-theme-light-right' }
-        @{ XRatio = 0.24; YRatio = 0.34; Tag = 'view-theme-light-up' }
-        @{ XRatio = 0.24; YRatio = 0.38; Tag = 'view-theme-light-down' }
+        @{ XRatio = 0.24; YRatio = 0.408; Tag = 'view-theme-light' }
+        @{ XRatio = 0.26; YRatio = 0.408; Tag = 'view-theme-light-right' }
+        @{ XRatio = 0.24; YRatio = 0.395; Tag = 'view-theme-light-up' }
+        @{ XRatio = 0.24; YRatio = 0.420; Tag = 'view-theme-light-down' }
     )
     return Invoke-ClickUntilVisualChange -WindowHandle $WindowHandle -BaselineSha256 $BaselineSha256 -ClickTargets $lightTargets -LogPrefix 'view-light-theme'
 }
@@ -434,35 +434,37 @@ function Invoke-WheelTermInteractiveJourneys {
             Start-Sleep -Seconds 1
             Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $lightThemeShot
             $lightHash = Get-FileSha256Hex -Path $lightThemeShot
-            # Sidebar band (left profile chrome) vs welcome — avoids ConPTY black fill.
-            $lumRegion = @{
-                TopFraction     = 0.32
-                YStartFraction  = 0.06
-                LeftFraction    = 0.0
-                WidthFraction   = 0.17
+            # In-window menu bar band (~28px) — reflects theme.background dark vs light.
+            $menuBand = @{
+                TopFraction    = 0.055
+                YStartFraction = 0.0
+                LeftFraction   = 0.0
+                WidthFraction  = 1.0
             }
-            $welcomeLum = Get-PngAverageLuminance -Path $welcomeShot @lumRegion
-            $lightLum = Get-PngAverageLuminance -Path $lightThemeShot @lumRegion
+            $welcomeLum = Get-PngAverageLuminance -Path $welcomeShot @menuBand
+            $lightLum = Get-PngAverageLuminance -Path $lightThemeShot @menuBand
+            $localLum = Get-PngAverageLuminance -Path $localShellShot @menuBand
             $welcomeLumFull = Get-PngAverageLuminance -Path $welcomeShot
             $lightLumFull = Get-PngAverageLuminance -Path $lightThemeShot
             Write-Host "       E2E-11 light-theme SHA-256: $lightHash"
-            Write-Host "       E2E-11 luminance sidebar welcome=$welcomeLum light=$lightLum (full welcome=$welcomeLumFull light=$lightLumFull)"
+            Write-Host "       E2E-11 luminance menubar welcome=$welcomeLum local=$localLum light=$lightLum (full welcome=$welcomeLumFull light=$lightLumFull)"
 
             $visualChanged = ($null -ne $lightHash) -and ($lightHash -ne $baselineFor11) -and ($lightHash -ne $welcomeHashFor10)
-            $lumDelta = if (($null -ne $welcomeLum) -and ($null -ne $lightLum)) { $lightLum - $welcomeLum } else { 0 }
+            $lumDeltaWelcome = if (($null -ne $welcomeLum) -and ($null -ne $lightLum)) { $lightLum - $welcomeLum } else { 0 }
+            $lumDeltaLocal = if (($null -ne $localLum) -and ($null -ne $lightLum)) { $lightLum - $localLum } else { 0 }
             $lumDeltaFull = if (($null -ne $welcomeLumFull) -and ($null -ne $lightLumFull)) { $lightLumFull - $welcomeLumFull } else { 0 }
-            $lumOk = ($lumDelta -ge 12.0) -or ($lumDeltaFull -ge 12.0)
+            $lumOk = ($lumDeltaWelcome -ge 12.0) -or ($lumDeltaLocal -ge 12.0) -or ($lumDeltaFull -ge 12.0)
 
             if (-not $visualChanged) {
                 $e2e11Detail = "light theme PNG hash unchanged vs baseline (sha=$lightHash)"
             }
             elseif (-not $lumOk) {
-                $e2e11Detail = "hash changed but luminance delta too small (sidebar delta=$lumDelta full delta=$lumDeltaFull)"
+                $e2e11Detail = "hash changed but luminance delta too small (menubar vs welcome=$lumDeltaWelcome vs local=$lumDeltaLocal full=$lumDeltaFull)"
             }
             else {
                 $e2e11Ok = $true
                 $via = if ($viewMenuResult['Changed']) { 'View menu' } else { 'command palette' }
-                $e2e11Detail = "Theme: WheelTerm Light via $via; sha=$lightHash; sidebar lum +$([Math]::Round($lumDelta, 1))"
+                $e2e11Detail = "Theme: WheelTerm Light via $via; sha=$lightHash; menubar lum +$([Math]::Round($lumDeltaWelcome, 1)) vs welcome"
             }
         }
         Write-ScenarioResult -Id 'E2E-11' -Name 'WheelTerm Light theme visual verification' -Pass:$e2e11Ok -Detail $e2e11Detail

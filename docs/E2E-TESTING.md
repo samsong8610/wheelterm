@@ -68,7 +68,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tests/e2e/windows/smoke.ps1 `
 - 需要可交互桌面（本地 Windows 11 或 CI 的 `windows-latest` 会话）。
 - 全窗口截图通过 Win32 `GetWindowRect` 匹配实际客户区尺寸，并以 `PrintWindow(..., PW_RENDERFULLCONTENT)` 捕获，避免固定 1280×720 裁切底栏。
 - 交互步骤使用 `SetForegroundWindow`、`SendInput`（键盘/鼠标）驱动 GPUI 焦点窗口。
-- E2E-11 对 PNG 左侧约 17% 宽、06%–32% 高的侧栏区域（及全帧回退）做稀疏采样平均亮度（sRGB 加权），要求相对 welcome 至少约 **+12** 亮度单位，避免 ConPTY 黑底或「假绿」仅凭哈希偶然通过。
+- E2E-11 对 PNG 顶栏菜单带（约 5.5% 高度全宽；及相对 localshell 同区 / 全帧回退）做稀疏采样平均亮度（sRGB 加权），要求相对 `wheelterm-windows-welcome.png` 至少约 **+12** 亮度单位，避免 ConPTY 黑底或「假绿」仅凭哈希偶然通过。
 - 若远程桌面 / 旧驱动导致 DirectComposition 失败，应用日志 `logs/app/` 中会有完整错误链；可先设置环境变量后重试（与 [BUILD-WSL2.md](./BUILD-WSL2.md) 一致）：
 
   ```powershell
