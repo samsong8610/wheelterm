@@ -189,6 +189,10 @@ pub struct AppState {
 }
 
 impl AppState {
+    fn vault_ref(&self) -> Option<&EncryptedVaultSecretStore> {
+        self.vault.as_deref()
+    }
+
     fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -238,13 +242,9 @@ impl AppState {
                     theme_selection: snap.theme_selection.clone(),
                     keymap_preset: snap.keymap_preset,
                     keymap_overrides: snap.keymap_overrides.clone(),
+                    pty_rules: snap.pty_rules.clone(),
                 };
                 prefs.apply_to_keymap(&mut keymap);
-                if let Some(snap) = &restored.snapshot {
-                    if !snap.pty_rules.is_empty() {
-                        keymap.pty_rules = snap.pty_rules.clone();
-                    }
-                }
             }
             layout_restore = restored;
         }
@@ -274,7 +274,7 @@ impl AppState {
         let mut lock_screen = LockScreenController::new(LockScreenConfig::default());
         if vault_gate.vault_file_exists {
             if let Some(ref store) = vault {
-                lock_screen.lock_manual(Some(store));
+                lock_screen.lock_manual(Some(store.as_ref()));
             }
         }
         let keyring_only = vault_gate.keyring_only();
@@ -1441,7 +1441,7 @@ impl AppState {
                 self.lock_ui.update(cx, |ui, _| {
                     ui.keyring_only = self.vault_gate.keyring_only();
                 });
-                self.lock_screen.lock_manual(self.vault.as_ref());
+                self.lock_screen.lock_manual(self.vault_ref());
                 if self.vault_gate.keyring_only() {
                     self.status = "已锁定（仅 Keyring 模式 — 无本地加密保险库）".into();
                 }
@@ -2511,7 +2511,7 @@ impl AppState {
         }
         let outcome = self.lock_screen.try_unlock(
             &password,
-            self.vault.as_ref(),
+            self.vault_ref(),
             self.vault_gate.keyring_only(),
         );
         if outcome.is_success() {
@@ -2560,7 +2560,7 @@ impl AppState {
         let (password, confirm) = self
             .vault_setup_ui
             .update(cx, |ui, cx| ui.take_passwords(window, cx));
-        let Some(store) = self.vault.as_ref() else {
+        let Some(store) = self.vault_ref() else {
             return;
         };
         match create_vault_with_validated_password(store, &password, &confirm) {
@@ -2602,7 +2602,7 @@ impl AppState {
         let (current, new_pw, confirm) = self
             .change_password_ui
             .update(cx, |ui, cx| ui.take_fields(window, cx));
-        let Some(store) = self.vault.as_ref() else {
+        let Some(store) = self.vault_ref() else {
             return;
         };
         match change_vault_password_validated(store, &current, &new_pw, &confirm) {
@@ -2702,7 +2702,7 @@ impl Render for AppState {
         self.poll_lock_ui(window, cx);
         self.apply_tab_render_policies(cx);
         self.lock_screen.touch_activity();
-        if self.lock_screen.tick_idle(self.vault.as_ref()) {
+        if self.lock_screen.tick_idle(self.vault_ref()) {
             cx.notify();
         }
 

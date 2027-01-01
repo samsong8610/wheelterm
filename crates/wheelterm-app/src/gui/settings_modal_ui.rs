@@ -15,9 +15,6 @@ use super::ui_theme::{
 
 #[derive(Debug, Clone, Copy)]
 pub enum SettingsUiAction {
-    PickTheme(String),
-    PickKeymap(KeymapPresetId),
-    TogglePty(PtyShortcutSpec),
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -399,7 +396,7 @@ fn keymap_pick_row(
 
 fn action_btn(
     settings: &Entity<SettingsModalUi>,
-    elem_id: &str,
+    elem_id: impl Into<std::borrow::Cow<'static, str>>,
     label: &'static str,
     bg: gpui_kit::Hsla,
     fg: gpui_kit::Hsla,
@@ -407,6 +404,7 @@ fn action_btn(
     cx: &mut Context<crate::gui::AppState>,
 ) -> impl IntoElement {
     let settings = settings.clone();
+    let elem_id = elem_id.into();
     div()
         .id(elem_id)
         .cursor_pointer()

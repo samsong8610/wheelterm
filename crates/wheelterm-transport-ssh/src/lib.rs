@@ -34,6 +34,7 @@ pub use host_key::{
     StrictHostKeyVerifier, TrustUnknownHostVerifier,
 };
 pub use session::SshTerminalSession;
+pub use sftp::SftpController;
 pub use tunnel::TunnelManager;
 
 #[derive(Debug, Error)]

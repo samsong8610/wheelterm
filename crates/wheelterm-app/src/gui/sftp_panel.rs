@@ -193,7 +193,7 @@ impl Render for SftpPanel {
                         .unwrap_or(0);
                     let state = format!("{:?}", t.state);
                     format!(
-                        "{} {:?} {} — {state} ({pct}%)",
+                        "{:?} {} {} — {state} ({pct}%)",
                         t.direction,
                         t.remote_path,
                         t.local_path.display()
