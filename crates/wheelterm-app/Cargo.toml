@@ -43,7 +43,7 @@ default = []
 gui = ["dep:gpui-kit", "dep:parking_lot", "dep:crossbeam-channel"]
 
 [target.'cfg(windows)'.dependencies]
-rfd = { version = "0.15", optional = true }
+rfd = "0.15"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
