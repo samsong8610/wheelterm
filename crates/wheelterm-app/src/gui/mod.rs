@@ -1437,8 +1437,7 @@ impl AppState {
                 self.lock_ui.update(cx, |ui, _| {
                     ui.keyring_only = self.vault_gate.keyring_only();
                 });
-                self.lock_screen
-                    .lock_manual(self.vault.as_deref());
+                self.lock_screen.lock_manual(self.vault.as_deref());
                 if self.vault_gate.keyring_only() {
                     self.status = "已锁定（仅 Keyring 模式 — 无本地加密保险库）".into();
                 }
