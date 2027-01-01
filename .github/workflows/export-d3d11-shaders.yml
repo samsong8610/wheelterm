@@ -1,0 +1,112 @@
+# Re-export gpui_renderer_d3d11 precompiled HLSL (.cso) via Windows SDK fxc.exe.
+# Manual trigger after this file is on the default branch (master) for workflow_dispatch.
+name: Export D3D11 shaders
+
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  export-shaders:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Hide repo GPUI_SHADERS_DIR so fxc compiles fresh shaders
+        shell: pwsh
+        run: |
+          if (Test-Path .cargo/config.toml) {
+            Move-Item -Force .cargo/config.toml .cargo/config.toml.bak-export-shaders
+          }
+
+      - name: Force gpui_renderer_d3d11 build.rs (fxc) — drop cached build-script outputs
+        shell: pwsh
+        run: |
+          foreach ($root in @("target/x86_64-pc-windows-msvc/release", "target/release")) {
+            if (-not (Test-Path $root)) { continue }
+            foreach ($subdir in @("build", ".fingerprint", "deps")) {
+              $p = Join-Path $root $subdir
+              if (Test-Path $p) {
+                Get-ChildItem -Path $p -Filter "gpui_renderer_d3d11-*" -ErrorAction SilentlyContinue |
+                  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+              }
+            }
+          }
+
+      - name: Build wheelterm-app GUI (release, MSVC) — gpui_renderer_d3d11 build.rs runs fxc.exe
+        run: cargo build --release -p wheelterm-app --features gui --target x86_64-pc-windows-msvc
+
+      - name: Collect and validate 16 .cso files (DXBC)
+        shell: pwsh
+        run: |
+          $searchRoots = @(
+            "target/x86_64-pc-windows-msvc/release/build",
+            "target/release/build"
+          )
+          $dirs = @()
+          foreach ($root in $searchRoots) {
+            if (Test-Path $root) {
+              $dirs += Get-ChildItem -Path $root -Filter "gpui_renderer_d3d11-*" -Directory -ErrorAction SilentlyContinue
+            }
+          }
+          if ($dirs.Count -lt 1) {
+            $fallback = Get-ChildItem -Path target -Recurse -Filter quad_vs.cso -File -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            if ($fallback) {
+              $shaderOut = $fallback.DirectoryName
+              Write-Host "Found shaders via recursive search: $shaderOut"
+            } else {
+              throw "No gpui_renderer_d3d11 build dir under target/.../release/build (searched: $($searchRoots -join ', '))"
+            }
+          }
+          if ($dirs.Count -ge 1) {
+          # Prefer the directory that already contains compiled .cso files.
+          $shaderOut = $null
+          foreach ($d in $dirs) {
+            $candidate = Join-Path $d.FullName "out"
+            if ((Test-Path (Join-Path $candidate "quad_vs.cso"))) {
+              $shaderOut = $candidate
+              break
+            }
+          }
+          if (-not $shaderOut) {
+            $shaderOut = Join-Path $dirs[-1].FullName "out"
+          }
+          }
+          $expected = @(
+            "quad_vs.cso", "quad_ps.cso",
+            "opaque_quad_vs.cso", "opaque_quad_ps.cso",
+            "shadow_vs.cso", "shadow_ps.cso",
+            "path_tile_vs.cso", "path_tile_ps.cso",
+            "underline_vs.cso", "underline_ps.cso",
+            "monochrome_sprite_vs.cso", "monochrome_sprite_ps.cso",
+            "subpixel_sprite_vs.cso", "subpixel_sprite_ps.cso",
+            "polychrome_sprite_vs.cso", "polychrome_sprite_ps.cso"
+          )
+          $staging = "d3d11-shaders-staging"
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+          foreach ($name in $expected) {
+            $src = Join-Path $shaderOut $name
+            if (-not (Test-Path $src)) { throw "Missing shader: $name" }
+            $bytes = [System.IO.File]::ReadAllBytes($src)
+            if ($bytes.Length -lt 100) { throw "$name too small ($($bytes.Length) bytes)" }
+            $magic = [System.Text.Encoding]::ASCII.GetString($bytes, 0, 4)
+            if ($magic -ne "DXBC") { throw "$name bad magic: $magic" }
+            Copy-Item $src (Join-Path $staging $name)
+          }
+          $count = (Get-ChildItem $staging -Filter *.cso).Count
+          if ($count -ne 16) { throw "Expected 16 .cso, got $count" }
+          Write-Host "Validated $count shaders in $shaderOut"
+
+      - name: Upload D3D11 shader artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpui-renderer-d3d11-shaders-0.3.0
+          path: d3d11-shaders-staging/*.cso
+          if-no-files-found: error

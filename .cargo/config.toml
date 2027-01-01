@@ -1,0 +1,2 @@
+[env]
+GPUI_SHADERS_DIR = { value = "assets/d3d11-shaders/0.3.0", relative = true }
