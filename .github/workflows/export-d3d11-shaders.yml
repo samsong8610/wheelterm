@@ -36,12 +36,31 @@ jobs:
       - name: Collect and validate 16 .cso files (DXBC)
         shell: pwsh
         run: |
-          $outRoot = "target/x86_64-pc-windows-msvc/release/build"
-          $dirs = Get-ChildItem -Path $outRoot -Filter "gpui_renderer_d3d11-*" -Directory
-          if ($dirs.Count -ne 1) {
-            throw "Expected exactly one gpui_renderer_d3d11 out dir, found $($dirs.Count)"
+          $searchRoots = @(
+            "target/x86_64-pc-windows-msvc/release/build",
+            "target/release/build"
+          )
+          $dirs = @()
+          foreach ($root in $searchRoots) {
+            if (Test-Path $root) {
+              $dirs += Get-ChildItem -Path $root -Filter "gpui_renderer_d3d11-*" -Directory -ErrorAction SilentlyContinue
+            }
           }
-          $shaderOut = Join-Path $dirs[0].FullName "out"
+          if ($dirs.Count -lt 1) {
+            throw "No gpui_renderer_d3d11 build dir under target/.../release/build (searched: $($searchRoots -join ', '))"
+          }
+          # Prefer the directory that already contains compiled .cso files.
+          $shaderOut = $null
+          foreach ($d in $dirs) {
+            $candidate = Join-Path $d.FullName "out"
+            if ((Test-Path (Join-Path $candidate "quad_vs.cso"))) {
+              $shaderOut = $candidate
+              break
+            }
+          }
+          if (-not $shaderOut) {
+            $shaderOut = Join-Path $dirs[-1].FullName "out"
+          }
           $expected = @(
             "quad_vs.cso", "quad_ps.cso",
             "opaque_quad_vs.cso", "opaque_quad_ps.cso",
