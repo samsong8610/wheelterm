@@ -21,6 +21,15 @@ pub fn registry_with_transports() -> ProviderRegistry {
     registry
 }
 
+/// Ephemeral local shell used for **Ctrl+T** / toolbar quick-open (not persisted).
+pub fn quick_local_shell_profile() -> Profile {
+    use wheelterm_core::{LocalShellTransportConfig, TransportConfig};
+    Profile::new(
+        "Local Shell",
+        TransportConfig::LocalShell(LocalShellTransportConfig::default()),
+    )
+}
+
 pub async fn spawn_local_shell_session(profile: &Profile) -> CoreResult<LocalShellSession> {
     let TransportConfig::LocalShell(cfg) = &profile.transport else {
         return Err(wheelterm_core::CoreError::InvalidProfile(
@@ -92,5 +101,12 @@ mod tests {
         let registry = registry_with_transports();
         assert!(registry.get(TransportKind::Serial).is_ok());
         assert!(registry.get(TransportKind::LocalShell).is_ok());
+    }
+
+    #[test]
+    fn quick_local_shell_profile_is_ephemeral_local_transport() {
+        let profile = quick_local_shell_profile();
+        assert_eq!(profile.name, "Local Shell");
+        assert!(matches!(profile.transport, TransportConfig::LocalShell(_)));
     }
 }

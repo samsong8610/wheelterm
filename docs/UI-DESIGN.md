@@ -81,6 +81,8 @@
 - 常用菜单 **`Ctrl+字母`**，高级项加 `Shift`。  
 - **分屏**：`Ctrl+\` 水平 / 左右；`Ctrl+Shift+\` 垂直 / 上下（macOS 为 `Cmd` 等价修饰）。  
 - **命令面板**：默认 **`Ctrl+P`**；**`Ctrl+Shift+P`** 恒可作为别名（兼容 VS Code 预设与 **Windows E2E-07**）。  
+- **新建 SSH Profile**：**`Ctrl+N`**（macOS **`Cmd+N`**）打开统一 Profile 编辑器（SSH 默认协议）。  
+- **快速本地终端**：**`Ctrl+T`**（macOS **`Cmd+T`**）在主 Dock 打开新的 Local Shell 标签页（不经过 Profile 表单）。侧栏 **`+ New Local Shell Profile`** 仍用于保存可复用 Profile。  
 - **PTY 策略**：`KeymapScope` 区分全局与焦点终端；`pty_rules` 配置透传/拦截，**`Ctrl+F` 默认由应用拦截**。
 
 ### 3.3 动态展示

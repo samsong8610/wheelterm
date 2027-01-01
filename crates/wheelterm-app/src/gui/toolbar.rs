@@ -81,6 +81,20 @@ where
         })
 }
 
+fn icon_button_with_tip<State>(
+    id: &'static str,
+    icon: IconName,
+    active: bool,
+    title: SharedString,
+    cx: &mut gpui_kit::Context<State>,
+    on_click: impl Fn(&mut State, &mut gpui_kit::Window, &mut gpui_kit::Context<State>) + 'static,
+) -> impl IntoElement
+where
+    State: 'static,
+{
+    icon_button(id, icon, active, cx, on_click).title(title)
+}
+
 fn sep(cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     div()
@@ -122,14 +136,22 @@ impl MainToolbar {
                 div()
                     .flex()
                     .items_center()
-                    .child(icon_button("tb-new-ssh", TOOLBAR_ICONS[0], false, cx, {
-                        let on_action = on_action.clone();
-                        move |s, w, c| on_action(s, ToolbarAction::NewSsh, w, c)
-                    }))
-                    .child(icon_button(
+                    .child(icon_button_with_tip(
+                        "tb-new-ssh",
+                        TOOLBAR_ICONS[0],
+                        false,
+                        tip(km, "New SSH", Some(KeymapAction::NewSshSession)),
+                        cx,
+                        {
+                            let on_action = on_action.clone();
+                            move |s, w, c| on_action(s, ToolbarAction::NewSsh, w, c)
+                        },
+                    ))
+                    .child(icon_button_with_tip(
                         "tb-local-shell",
                         TOOLBAR_ICONS[1],
                         false,
+                        tip(km, "Local Shell", Some(KeymapAction::NewLocalShell)),
                         cx,
                         {
                             let on_action = on_action.clone();

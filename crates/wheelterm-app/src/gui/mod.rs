@@ -68,10 +68,10 @@ use crate::vm::{
     apply_split_ratio, change_vault_password_validated, clamp_window_size,
     create_vault_with_validated_password, default_ssh_draft, import_theme_file, items_for_surface,
     layout_split_handles, local_shell_draft_from_profile, modal_blocks_global_shortcuts,
-    on_modal_enter, on_modal_escape, reset_split_at_path, resolve_active_modal,
-    serial_draft_from_profile, sidebar_width_after_drag, split_at_path, split_ratio_after_drag,
-    status_bar_center_metrics, status_bar_left_text, truncate_status_end, ActiveModal,
-    ActivityRailView, ChromeLayoutState, CommandPalette, ConnectionFlowController,
+    on_modal_enter, on_modal_escape, quick_local_shell_profile, reset_split_at_path,
+    resolve_active_modal, serial_draft_from_profile, sidebar_width_after_drag, split_at_path,
+    split_ratio_after_drag, status_bar_center_metrics, status_bar_left_text, truncate_status_end,
+    ActiveModal, ActivityRailView, ChromeLayoutState, CommandPalette, ConnectionFlowController,
     ContextMenuActionId, ContextMenuSurface, DeleteProfileConfirm, GpuiModifiers,
     GroupExpansionState, HostKeyConfirmController, HostKeyModal, KeymapAction, KeymapPresetId,
     KeymapRegistry, LayoutRestoreController, LocalVaultChoice, LockScreenConfig,
@@ -389,7 +389,7 @@ impl AppState {
                 self.open_profile_modal(ProfileProtocol::Ssh, window, cx);
             }
             WelcomeAction::NewLocalShellProfile => {
-                self.open_profile_modal(ProfileProtocol::LocalShell, window, cx);
+                self.open_quick_local_shell_tab(window, cx);
             }
             WelcomeAction::ImportSshConfig => {
                 self.handle_palette_action(PaletteAction::ImportSshConfig, window, cx);
@@ -761,7 +761,7 @@ impl AppState {
                 self.open_profile_modal(ProfileProtocol::Serial, window, cx);
             }
             ContextMenuActionId::BlankNewLocalShell => {
-                self.open_profile_modal(ProfileProtocol::LocalShell, window, cx);
+                self.open_quick_local_shell_tab(window, cx);
             }
             ContextMenuActionId::BlankExpandAll => {
                 self.sidebar.update(cx, |s, _| s.filter_mut().expand_all());
@@ -975,6 +975,18 @@ impl AppState {
                 SidebarAction::DeleteProfile(id) => self.prompt_delete_profile(id, cx),
             }
         }
+    }
+
+    fn open_quick_local_shell_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let profile = quick_local_shell_profile();
+        let profile_id = profile.id;
+        self.profiles.insert(profile_id, profile);
+        let plan = self
+            .connection_flow
+            .plan(SessionIntent::OpenProfile { profile_id }, "Local Shell");
+        self.execute_plan(plan, profile_id, window, cx);
+        self.status = "Local shell".into();
+        cx.notify();
     }
 
     fn open_profile(&mut self, profile_id: ProfileId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1715,19 +1727,34 @@ impl AppState {
             ui.cancel_pending = false;
             ui.delete_confirm_pending = false;
             ui.delete_cancel_pending = false;
+            ui.delete_profile_pending = false;
         });
     }
 
     fn poll_profile_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (save, cancel, del_ok, del_cancel) = self.profile_modal.update(cx, |ui, cx| {
-            ui.sync_from_inputs(cx);
-            (
-                ui.save_pending,
-                ui.cancel_pending,
-                ui.delete_confirm_pending,
-                ui.delete_cancel_pending,
-            )
-        });
+        let (save, cancel, delete_profile, del_ok, del_cancel) =
+            self.profile_modal.update(cx, |ui, cx| {
+                ui.sync_from_inputs(cx);
+                (
+                    ui.save_pending,
+                    ui.cancel_pending,
+                    ui.delete_profile_pending,
+                    ui.delete_confirm_pending,
+                    ui.delete_cancel_pending,
+                )
+            });
+        if delete_profile {
+            self.profile_modal.update(cx, |ui, _| {
+                ui.delete_profile_pending = false;
+            });
+            if let Some(form) = self.profile_modal.read(cx).form.as_ref() {
+                if let ProfileFormIntent::Edit(id) = form.intent {
+                    self.prompt_delete_profile(id, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
         if cancel || del_cancel {
             self.close_profile_modals(cx);
             cx.notify();
@@ -2084,7 +2111,7 @@ impl AppState {
                 self.open_profile_modal(ProfileProtocol::Ssh, window, cx);
             }
             KeymapAction::NewLocalShell => {
-                self.open_profile_modal(ProfileProtocol::LocalShell, window, cx);
+                self.open_quick_local_shell_tab(window, cx);
             }
             KeymapAction::OpenSettings => {
                 self.open_settings_modal(window, cx);
