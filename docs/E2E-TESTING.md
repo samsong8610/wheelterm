@@ -17,7 +17,7 @@
 | **E2E-08** | 干净关闭 GUI：`logs/crashes/` 为 0、`logs/app/wheelterm.*` 含正常启动与 profile bootstrap 日志、无 panic/fatal（在 09～11 之后执行） | 可运维退出与日志 |
 | **E2E-09** | Welcome 工作区点击 **New SSH Profile** 打开 `ProfileModalUi`，截图 `wheelterm-windows-profile-modal.png`（SHA-256 **必须**与 welcome 不同），`Escape` 关闭且进程健康 | 统一 Profile 编辑器 |
 | **E2E-10** | Welcome **Open Local Shell Profile** → 填写名称并保存 → 侧栏打开 profile：**Windows ConPTY**（默认 `cmd.exe`）渲染，截图 `wheelterm-windows-localshell.png`（SHA-256 与 welcome **及** profile-modal 均不同，`logs/crashes/` 为 0） | 本机 Shell 标签页 |
-| **E2E-11** | 命令面板 `Ctrl+Shift+P` → 输入 `Light` + `Enter` 切换 **Theme: WheelTerm Light**，截图 `wheelterm-windows-light-theme.png`：哈希与先前画面不同，且相对 welcome 的**顶栏/侧栏 chrome 采样**（或全帧）平均亮度显著升高（证明浅色主题生效；避免 ConPTY 黑底稀释全帧对比） | 主题切换 |
+| **E2E-11** | **View → Theme: WheelTerm Light**（命令面板 `WheelTerm Light` 为回退），截图 `wheelterm-windows-light-theme.png`：哈希与先前画面不同，且相对 welcome 的**侧栏 chrome 采样**（或全帧）平均亮度显著升高 | 主题切换 |
 
 默认键位说明（只读对照 `keymap_registry.rs`）：`NewSshSession` / `NewLocalShell` **未**绑定 `Ctrl+N` / `Ctrl+T`；E2E-09/10 使用 Welcome 面板按钮；E2E-11 使用命令面板（与 `command_palette.rs` 中 `Theme: WheelTerm Light` 条目一致）。
 
@@ -68,7 +68,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tests/e2e/windows/smoke.ps1 `
 - 需要可交互桌面（本地 Windows 11 或 CI 的 `windows-latest` 会话）。
 - 全窗口截图通过 Win32 `GetWindowRect` 匹配实际客户区尺寸，并以 `PrintWindow(..., PW_RENDERFULLCONTENT)` 捕获，避免固定 1280×720 裁切底栏。
 - 交互步骤使用 `SetForegroundWindow`、`SendInput`（键盘/鼠标）驱动 GPUI 焦点窗口。
-- E2E-11 对 PNG 顶栏约 18% 区域（及全帧回退）做稀疏采样平均亮度（sRGB 加权），要求相对 welcome 至少约 **+12** 亮度单位，避免 ConPTY 黑底或「假绿」仅凭哈希偶然通过。
+- E2E-11 对 PNG 左侧约 17% 宽、06%–32% 高的侧栏区域（及全帧回退）做稀疏采样平均亮度（sRGB 加权），要求相对 welcome 至少约 **+12** 亮度单位，避免 ConPTY 黑底或「假绿」仅凭哈希偶然通过。
 - 若远程桌面 / 旧驱动导致 DirectComposition 失败，应用日志 `logs/app/` 中会有完整错误链；可先设置环境变量后重试（与 [BUILD-WSL2.md](./BUILD-WSL2.md) 一致）：
 
   ```powershell

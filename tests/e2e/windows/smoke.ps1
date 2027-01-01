@@ -319,7 +319,10 @@ function Get-FileSha256Hex {
 function Get-PngAverageLuminance {
     param(
         [string]$Path,
-        [double]$TopFraction = 1.0
+        [double]$TopFraction = 1.0,
+        [double]$LeftFraction = 0.0,
+        [double]$WidthFraction = 1.0,
+        [double]$YStartFraction = 0.0
     )
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
     Add-Type -AssemblyName System.Drawing
@@ -328,14 +331,20 @@ function Get-PngAverageLuminance {
         $w = $bmp.Width
         $h = $bmp.Height
         if ($w -le 0 -or $h -le 0) { return $null }
-        $topFraction = [Math]::Max(0.05, [Math]::Min(1.0, $TopFraction))
-        $maxY = [int]([Math]::Ceiling($h * $topFraction))
-        $stepX = [Math]::Max(1, [int]($w / 64))
-        $stepY = [Math]::Max(1, [int]($maxY / 24))
+        $yStart = [int]([Math]::Floor($h * [Math]::Max(0.0, $YStartFraction)))
+        $yEnd = if ($TopFraction -ge 1.0) { $h } else { [int]([Math]::Ceiling($h * [Math]::Min(1.0, $TopFraction))) }
+        if ($yEnd -le $yStart) { $yEnd = [Math]::Min($h, $yStart + 1) }
+        $xStart = [int]([Math]::Floor($w * [Math]::Max(0.0, $LeftFraction)))
+        $xEnd = [int]([Math]::Ceiling($w * [Math]::Min(1.0, $LeftFraction + $WidthFraction)))
+        if ($xEnd -le $xStart) { $xEnd = [Math]::Min($w, $xStart + 1) }
+        $regionW = $xEnd - $xStart
+        $regionH = $yEnd - $yStart
+        $stepX = [Math]::Max(1, [int]($regionW / 32))
+        $stepY = [Math]::Max(1, [int]($regionH / 16))
         $sum = 0.0
         $count = 0
-        for ($y = 0; $y -lt $maxY; $y += $stepY) {
-            for ($x = 0; $x -lt $w; $x += $stepX) {
+        for ($y = $yStart; $y -lt $yEnd; $y += $stepY) {
+            for ($x = $xStart; $x -lt $xEnd; $x += $stepX) {
                 $c = $bmp.GetPixel($x, $y)
                 if ($c.A -lt 8) { continue }
                 $sum += (0.299 * $c.R) + (0.587 * $c.G) + (0.114 * $c.B)

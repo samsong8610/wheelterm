@@ -88,11 +88,32 @@ function Invoke-SidebarFirstProfileClick {
     return Invoke-ClickUntilVisualChange -WindowHandle $WindowHandle -BaselineSha256 $BaselineSha256 -ClickTargets $targets -LogPrefix 'sidebar-open-profile'
 }
 
+function Invoke-ViewMenuWheelTermLight {
+    param(
+        [IntPtr]$WindowHandle,
+        [string]$BaselineSha256
+    )
+    Initialize-Win32WindowHelpers
+    $client = [Win32WindowHelper]::GetClientSize($WindowHandle)
+    $menuY = [int]([Math]::Max(10, [Math]::Round($client.Height * 0.02)))
+    # View = 4th top-level menu (index 3, ~48px tabs) per menu_bar.rs.
+    $viewX = [int]([Math]::Round($client.Width * 0.164))
+    $null = Send-WindowClientClick -WindowHandle $WindowHandle -ClientX $viewX -ClientY $menuY -Label 'view-menu-open'
+    Start-Sleep -Milliseconds 550
+  # "Theme: WheelTerm Light" is the 10th View item (0-based index 9).
+    $lightTargets = @(
+        @{ XRatio = 0.24; YRatio = 0.36; Tag = 'view-theme-light' }
+        @{ XRatio = 0.26; YRatio = 0.36; Tag = 'view-theme-light-right' }
+        @{ XRatio = 0.24; YRatio = 0.34; Tag = 'view-theme-light-up' }
+        @{ XRatio = 0.24; YRatio = 0.38; Tag = 'view-theme-light-down' }
+    )
+    return Invoke-ClickUntilVisualChange -WindowHandle $WindowHandle -BaselineSha256 $BaselineSha256 -ClickTargets $lightTargets -LogPrefix 'view-light-theme'
+}
+
 function Invoke-WheelTermLightThemeViaPalette {
     param(
         [IntPtr]$WindowHandle,
-        [string]$BaselineSha256,
-        [string]$ArtifactsProbeDir
+        [string]$BaselineSha256
     )
     Focus-WheelTermWindow -WindowHandle $WindowHandle
     Start-Sleep -Milliseconds 300
@@ -102,18 +123,15 @@ function Invoke-WheelTermLightThemeViaPalette {
     ) | Select-Object -First 1
     $opened = $null -ne $hotkeyResult -and [bool]$hotkeyResult['Delivered']
     if (-not $opened) {
-        Invoke-StatusBarCmdPaletteClick -WindowHandle $WindowHandle | Out-Null
+        $null = Invoke-StatusBarCmdPaletteClick -WindowHandle $WindowHandle
         Start-Sleep -Milliseconds 500
     }
     Start-Sleep -Milliseconds 400
     Send-WindowLiteralKeys -WindowHandle $WindowHandle -Keys 'WheelTerm Light'
     Start-Sleep -Milliseconds 600
     Send-WindowLiteralKeys -WindowHandle $WindowHandle -Keys '{ENTER}'
-    Start-Sleep -Milliseconds 400
-    $probe = Join-Path $ArtifactsProbeDir 'wheelterm-light-theme-probe.png'
-    Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $probe
-    $afterHash = Get-FileSha256Hex -Path $probe
-    return @{ OpenedPalette = $opened; Sha256 = $afterHash }
+    Start-Sleep -Milliseconds 600
+    return @{ OpenedPalette = $opened }
 }
 
 function Invoke-WheelTermInteractiveJourneys {
@@ -408,17 +426,27 @@ function Invoke-WheelTermInteractiveJourneys {
             $e2e11Detail = 'missing baseline hash for theme visual assert'
         }
         else {
-            $themeResult = Invoke-WheelTermLightThemeViaPalette -WindowHandle $WindowHandle -BaselineSha256 $baselineFor11 -ArtifactsProbeDir $ArtifactsDir
+            $viewMenuResult = Invoke-ViewMenuWheelTermLight -WindowHandle $WindowHandle -BaselineSha256 $baselineFor11
+            if (-not $viewMenuResult['Changed']) {
+                Write-Host '       [E2E-11] View menu path unchanged; trying command palette fallback'
+                Invoke-WheelTermLightThemeViaPalette -WindowHandle $WindowHandle -BaselineSha256 $baselineFor11 | Out-Null
+            }
             Start-Sleep -Seconds 1
             Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $lightThemeShot
             $lightHash = Get-FileSha256Hex -Path $lightThemeShot
-            # Top chrome band: terminal fill after E2E-10 would swamp full-frame luminance vs welcome.
-            $welcomeLum = Get-PngAverageLuminance -Path $welcomeShot -TopFraction 0.18
-            $lightLum = Get-PngAverageLuminance -Path $lightThemeShot -TopFraction 0.18
+            # Sidebar band (left profile chrome) vs welcome — avoids ConPTY black fill.
+            $lumRegion = @{
+                TopFraction     = 0.32
+                YStartFraction  = 0.06
+                LeftFraction    = 0.0
+                WidthFraction   = 0.17
+            }
+            $welcomeLum = Get-PngAverageLuminance -Path $welcomeShot @lumRegion
+            $lightLum = Get-PngAverageLuminance -Path $lightThemeShot @lumRegion
             $welcomeLumFull = Get-PngAverageLuminance -Path $welcomeShot
             $lightLumFull = Get-PngAverageLuminance -Path $lightThemeShot
             Write-Host "       E2E-11 light-theme SHA-256: $lightHash"
-            Write-Host "       E2E-11 luminance chrome welcome=$welcomeLum light=$lightLum (full welcome=$welcomeLumFull light=$lightLumFull)"
+            Write-Host "       E2E-11 luminance sidebar welcome=$welcomeLum light=$lightLum (full welcome=$welcomeLumFull light=$lightLumFull)"
 
             $visualChanged = ($null -ne $lightHash) -and ($lightHash -ne $baselineFor11) -and ($lightHash -ne $welcomeHashFor10)
             $lumDelta = if (($null -ne $welcomeLum) -and ($null -ne $lightLum)) { $lightLum - $welcomeLum } else { 0 }
@@ -429,11 +457,12 @@ function Invoke-WheelTermInteractiveJourneys {
                 $e2e11Detail = "light theme PNG hash unchanged vs baseline (sha=$lightHash)"
             }
             elseif (-not $lumOk) {
-                $e2e11Detail = "hash changed but luminance delta too small (chrome delta=$lumDelta full delta=$lumDeltaFull)"
+                $e2e11Detail = "hash changed but luminance delta too small (sidebar delta=$lumDelta full delta=$lumDeltaFull)"
             }
             else {
                 $e2e11Ok = $true
-                $e2e11Detail = "Theme: WheelTerm Light via palette; sha=$lightHash; lum +$([Math]::Round($lumDelta, 1))"
+                $via = if ($viewMenuResult['Changed']) { 'View menu' } else { 'command palette' }
+                $e2e11Detail = "Theme: WheelTerm Light via $via; sha=$lightHash; sidebar lum +$([Math]::Round($lumDelta, 1))"
             }
         }
         Write-ScenarioResult -Id 'E2E-11' -Name 'WheelTerm Light theme visual verification' -Pass:$e2e11Ok -Detail $e2e11Detail
