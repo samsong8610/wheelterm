@@ -118,6 +118,9 @@ pub fn modal_stack_inputs_from_app(
     paste_confirm: bool,
     command_palette: bool,
     runtime_health: bool,
+    profile_form: bool,
+    delete_profile_confirm: bool,
+    tunnel_form: bool,
 ) -> ModalStackInputs {
     ModalStackInputs {
         vault_setup,
@@ -128,5 +131,8 @@ pub fn modal_stack_inputs_from_app(
         paste_confirm,
         command_palette,
         runtime_health,
+        profile_form,
+        delete_profile_confirm,
+        tunnel_form,
     }
 }

@@ -19,6 +19,7 @@ pub enum TunnelPanelAction {
     Open(NewTunnelDraft),
     Close(TunnelRule),
     Refresh,
+    ShowCreateModal,
 }
 
 pub struct TunnelDockPanel {
@@ -105,36 +106,15 @@ impl Render for TunnelDockPanel {
             .track_focus(&self.focus)
             .child(
                 div()
-                    .flex()
-                    .gap_1()
-                    .child(kind_pick(cx, TunnelKindDraft::Local, "-L"))
-                    .child(kind_pick(cx, TunnelKindDraft::Remote, "-R"))
-                    .child(kind_pick(cx, TunnelKindDraft::Dynamic, "-D")),
-            )
-            .child("Bind port (127.0.0.1)")
-            .child(Input::new(&self.bind_port))
-            .when(self.kind != TunnelKindDraft::Dynamic, |el| {
-                el.child("Target host")
-                    .child(Input::new(&self.target_host))
-                    .child("Target port")
-                    .child(Input::new(&self.target_port))
-            })
-            .child(
-                div()
-                    .id("add-tunnel")
+                    .id("tunnel-new")
                     .cursor_pointer()
                     .py(px(2.))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let draft = NewTunnelDraft {
-                            kind: this.kind,
-                            bind_port: this.bind_port.read(cx).value().parse().unwrap_or(0),
-                            target_host: this.target_host.read(cx).value().to_string(),
-                            target_port: this.target_port.read(cx).value().parse().unwrap_or(0),
-                        };
-                        this.pending = Some(TunnelPanelAction::Open(draft));
+                        this.pending = Some(TunnelPanelAction::ShowCreateModal);
                         cx.notify();
                     }))
-                    .child("Add tunnel"),
+                    .child("+ New Tunnel"),
             )
             .child(
                 div()

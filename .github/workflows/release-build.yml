@@ -71,7 +71,7 @@ jobs:
           path: target/x86_64-pc-windows-msvc/release/wheelterm.exe
           if-no-files-found: error
 
-  macos-universal-smoke:
+  macos-arm64:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -80,23 +80,41 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Build macOS ARM64 GUI (release)
         run: cargo build -p wheelterm-app --features gui --release --target aarch64-apple-darwin
 
+      - name: Upload macOS ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheelterm-macos-arm64
+          path: target/aarch64-apple-darwin/release/wheelterm
+          if-no-files-found: error
+
+  macos-x64:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
       - name: Build macOS x64 GUI (release)
         run: cargo build -p wheelterm-app --features gui --release --target x86_64-apple-darwin
 
-      - name: Upload macOS artifacts
+      - name: Upload macOS x64 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wheelterm-macos-binaries
-          path: |
-            target/aarch64-apple-darwin/release/wheelterm
-            target/x86_64-apple-darwin/release/wheelterm
+          name: wheelterm-macos-x64
+          path: target/x86_64-apple-darwin/release/wheelterm
           if-no-files-found: error
 
   linux-arm64-headless:

@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
+use wheelterm_core::SessionHandle;
 use wheelterm_core::{
     ConnectionProvider, CoreResult, Profile, ProviderRegistry, TerminalSession, TransportConfig,
     TransportKind,
 };
-use wheelterm_transport_local::LocalShellProvider;
-use wheelterm_transport_serial::SerialProvider;
+use wheelterm_transport_local::{LocalShellProvider, LocalShellSession};
+use wheelterm_transport_serial::{SerialProvider, SerialTerminalSession};
 
 pub fn registry_with_transports() -> ProviderRegistry {
     let mut registry = ProviderRegistry::new();
@@ -18,6 +19,32 @@ pub fn registry_with_transports() -> ProviderRegistry {
         .register(Arc::new(LocalShellProvider::new()))
         .expect("local");
     registry
+}
+
+pub async fn spawn_local_shell_session(profile: &Profile) -> CoreResult<LocalShellSession> {
+    let TransportConfig::LocalShell(cfg) = &profile.transport else {
+        return Err(wheelterm_core::CoreError::InvalidProfile(
+            "not local shell".into(),
+        ));
+    };
+    let handle = SessionHandle {
+        id: uuid::Uuid::new_v4(),
+        profile_id: profile.id,
+    };
+    LocalShellSession::spawn(handle, cfg.clone())
+}
+
+pub async fn spawn_serial_session(profile: &Profile) -> CoreResult<SerialTerminalSession> {
+    let TransportConfig::Serial(cfg) = &profile.transport else {
+        return Err(wheelterm_core::CoreError::InvalidProfile(
+            "not serial".into(),
+        ));
+    };
+    let handle = SessionHandle {
+        id: uuid::Uuid::new_v4(),
+        profile_id: profile.id,
+    };
+    SerialTerminalSession::open(handle, cfg.clone()).await
 }
 
 pub async fn connect_and_open_terminal(
