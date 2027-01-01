@@ -24,7 +24,7 @@
 脚本路径：
 
 - `tests/e2e/windows/smoke.ps1` — E2E-01～05b 与编排
-- `tests/e2e/windows/interactive.ps1` — E2E-06～11（由 smoke 点源加载；E2E-08 在最后）
+- `tests/e2e/windows/interactive.ps1` — E2E-06～11（由 smoke 点源加载；**E2E-11 在 E2E-10 之前**于 Welcome 工作区执行以便亮度断言；E2E-08 在最后）
 
 ### 沙箱隔离说明
 

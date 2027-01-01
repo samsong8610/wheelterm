@@ -344,6 +344,70 @@ function Invoke-WheelTermInteractiveJourneys {
     }
 
     $welcomeHashFor10 = Get-FileSha256Hex -Path $welcomeShot
+    $localShellHash = $null
+
+    # E2E-11 runs before E2E-10 so luminance is measured on the Welcome workspace (no ConPTY black fill).
+    try {
+        $e2e11Ok = $false
+        $e2e11Detail = ''
+        if (-not $script:e2e07PaletteClosed) {
+            $e2e11Detail = 'skipped: prior journey incomplete'
+        }
+        elseif ($WindowHandle -eq [IntPtr]::Zero -or $Process.HasExited) {
+            $e2e11Detail = 'no live GUI for theme test'
+        }
+        elseif (-not $welcomeHashFor10) {
+            $e2e11Detail = 'missing welcome baseline hash for theme visual assert'
+        }
+        else {
+            $preThemeProbe = Join-Path $ArtifactsDir 'wheelterm-pre-light-theme-probe.png'
+            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $preThemeProbe
+            $baselineFor11 = Get-FileSha256Hex -Path $preThemeProbe
+
+            $viewMenuResult = Invoke-ViewMenuWheelTermLight -WindowHandle $WindowHandle -BaselineSha256 $baselineFor11
+            if (-not $viewMenuResult['Changed']) {
+                Write-Host '       [E2E-11] View menu path unchanged; trying command palette fallback'
+                Invoke-WheelTermLightThemeViaPalette -WindowHandle $WindowHandle -BaselineSha256 $baselineFor11 | Out-Null
+            }
+            Start-Sleep -Seconds 1
+            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $lightThemeShot
+            $lightHash = Get-FileSha256Hex -Path $lightThemeShot
+            # Skip HWND non-client title band in PrintWindow captures (~6%–10.5% of window height).
+            $menuBand = @{
+                TopFraction    = 0.105
+                YStartFraction = 0.065
+                LeftFraction   = 0.02
+                WidthFraction  = 0.96
+            }
+            $welcomeLum = Get-PngAverageLuminance -Path $welcomeShot @menuBand
+            $lightLum = Get-PngAverageLuminance -Path $lightThemeShot @menuBand
+            $welcomeLumFull = Get-PngAverageLuminance -Path $welcomeShot
+            $lightLumFull = Get-PngAverageLuminance -Path $lightThemeShot
+            Write-Host "       E2E-11 light-theme SHA-256: $lightHash"
+            Write-Host "       E2E-11 luminance menubar welcome=$welcomeLum light=$lightLum (full welcome=$welcomeLumFull light=$lightLumFull)"
+
+            $visualChanged = ($null -ne $lightHash) -and ($null -ne $baselineFor11) -and ($lightHash -ne $baselineFor11) -and ($lightHash -ne $welcomeHashFor10)
+            $lumDeltaWelcome = if (($null -ne $welcomeLum) -and ($null -ne $lightLum)) { $lightLum - $welcomeLum } else { 0 }
+            $lumDeltaFull = if (($null -ne $welcomeLumFull) -and ($null -ne $lightLumFull)) { $lightLumFull - $welcomeLumFull } else { 0 }
+            $lumOk = ($lumDeltaWelcome -ge 12.0) -or ($lumDeltaFull -ge 12.0)
+
+            if (-not $visualChanged) {
+                $e2e11Detail = "light theme PNG hash unchanged vs baseline (sha=$lightHash)"
+            }
+            elseif (-not $lumOk) {
+                $e2e11Detail = "hash changed but luminance delta too small (menubar=$lumDeltaWelcome full=$lumDeltaFull)"
+            }
+            else {
+                $e2e11Ok = $true
+                $via = if ($viewMenuResult['Changed']) { 'View menu' } else { 'command palette' }
+                $e2e11Detail = "Theme: WheelTerm Light via $via; sha=$lightHash; lum +$([Math]::Round([Math]::Max($lumDeltaWelcome, $lumDeltaFull), 1)) vs welcome"
+            }
+        }
+        Write-ScenarioResult -Id 'E2E-11' -Name 'WheelTerm Light theme visual verification' -Pass:$e2e11Ok -Detail $e2e11Detail
+    }
+    catch {
+        Write-ScenarioResult -Id 'E2E-11' -Name 'WheelTerm Light theme visual verification' -Pass:$false -Detail $_.Exception.Message
+    }
 
     # E2E-10 — Local Shell: Welcome → modal → save → sidebar connect (ConPTY).
     try {
@@ -361,7 +425,10 @@ function Invoke-WheelTermInteractiveJourneys {
         else {
             Focus-WheelTermWindow -WindowHandle $WindowHandle -ProcessId $Process.Id
             Start-Sleep -Milliseconds 300
-            $openLocal = Invoke-WelcomeOpenLocalShellClick -WindowHandle $WindowHandle -BaselineSha256 $welcomeHashFor10
+            $preLocalProbe = Join-Path $ArtifactsDir 'wheelterm-pre-localshell-probe.png'
+            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $preLocalProbe
+            $baselineForLocal = Get-FileSha256Hex -Path $preLocalProbe
+            $openLocal = Invoke-WelcomeOpenLocalShellClick -WindowHandle $WindowHandle -BaselineSha256 $baselineForLocal
             Start-Sleep -Milliseconds 600
             Send-WindowLiteralKeys -WindowHandle $WindowHandle -Keys 'e2e-local-shell'
             Start-Sleep -Milliseconds 300
@@ -411,66 +478,6 @@ function Invoke-WheelTermInteractiveJourneys {
     }
     catch {
         Write-ScenarioResult -Id 'E2E-10' -Name 'Live Windows LocalShell ConPTY tab' -Pass:$false -Detail $_.Exception.Message
-    }
-
-    $baselineFor11 = if ($localShellHash) { $localShellHash } else { Get-FileSha256Hex -Path $welcomeShot }
-
-    # E2E-11 — Light theme via command palette filter "Light" + Enter.
-    try {
-        $e2e11Ok = $false
-        $e2e11Detail = ''
-        if ($WindowHandle -eq [IntPtr]::Zero -or $Process.HasExited) {
-            $e2e11Detail = 'no live GUI for theme test'
-        }
-        elseif (-not $baselineFor11) {
-            $e2e11Detail = 'missing baseline hash for theme visual assert'
-        }
-        else {
-            $viewMenuResult = Invoke-ViewMenuWheelTermLight -WindowHandle $WindowHandle -BaselineSha256 $baselineFor11
-            if (-not $viewMenuResult['Changed']) {
-                Write-Host '       [E2E-11] View menu path unchanged; trying command palette fallback'
-                Invoke-WheelTermLightThemeViaPalette -WindowHandle $WindowHandle -BaselineSha256 $baselineFor11 | Out-Null
-            }
-            Start-Sleep -Seconds 1
-            Save-WindowScreenshot -WindowHandle $WindowHandle -OutputPath $lightThemeShot
-            $lightHash = Get-FileSha256Hex -Path $lightThemeShot
-            # In-window menu bar band (~28px) — reflects theme.background dark vs light.
-            $menuBand = @{
-                TopFraction    = 0.055
-                YStartFraction = 0.0
-                LeftFraction   = 0.0
-                WidthFraction  = 1.0
-            }
-            $welcomeLum = Get-PngAverageLuminance -Path $welcomeShot @menuBand
-            $lightLum = Get-PngAverageLuminance -Path $lightThemeShot @menuBand
-            $localLum = Get-PngAverageLuminance -Path $localShellShot @menuBand
-            $welcomeLumFull = Get-PngAverageLuminance -Path $welcomeShot
-            $lightLumFull = Get-PngAverageLuminance -Path $lightThemeShot
-            Write-Host "       E2E-11 light-theme SHA-256: $lightHash"
-            Write-Host "       E2E-11 luminance menubar welcome=$welcomeLum local=$localLum light=$lightLum (full welcome=$welcomeLumFull light=$lightLumFull)"
-
-            $visualChanged = ($null -ne $lightHash) -and ($lightHash -ne $baselineFor11) -and ($lightHash -ne $welcomeHashFor10)
-            $lumDeltaWelcome = if (($null -ne $welcomeLum) -and ($null -ne $lightLum)) { $lightLum - $welcomeLum } else { 0 }
-            $lumDeltaLocal = if (($null -ne $localLum) -and ($null -ne $lightLum)) { $lightLum - $localLum } else { 0 }
-            $lumDeltaFull = if (($null -ne $welcomeLumFull) -and ($null -ne $lightLumFull)) { $lightLumFull - $welcomeLumFull } else { 0 }
-            $lumOk = ($lumDeltaWelcome -ge 12.0) -or ($lumDeltaLocal -ge 12.0) -or ($lumDeltaFull -ge 12.0)
-
-            if (-not $visualChanged) {
-                $e2e11Detail = "light theme PNG hash unchanged vs baseline (sha=$lightHash)"
-            }
-            elseif (-not $lumOk) {
-                $e2e11Detail = "hash changed but luminance delta too small (menubar vs welcome=$lumDeltaWelcome vs local=$lumDeltaLocal full=$lumDeltaFull)"
-            }
-            else {
-                $e2e11Ok = $true
-                $via = if ($viewMenuResult['Changed']) { 'View menu' } else { 'command palette' }
-                $e2e11Detail = "Theme: WheelTerm Light via $via; sha=$lightHash; menubar lum +$([Math]::Round($lumDeltaWelcome, 1)) vs welcome"
-            }
-        }
-        Write-ScenarioResult -Id 'E2E-11' -Name 'WheelTerm Light theme visual verification' -Pass:$e2e11Ok -Detail $e2e11Detail
-    }
-    catch {
-        Write-ScenarioResult -Id 'E2E-11' -Name 'WheelTerm Light theme visual verification' -Pass:$false -Detail $_.Exception.Message
     }
 
     # E2E-08 — clean shutdown (after interactive journeys).
