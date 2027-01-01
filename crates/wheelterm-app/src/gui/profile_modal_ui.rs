@@ -238,9 +238,10 @@ impl ProfileModalUi {
 
         let footer = div()
             .flex()
-            .flex_wrap()
-            .gap_2()
+            .w_full()
             .items_center()
+            .justify_between()
+            .gap_2()
             .when(edit_mode, |row| {
                 row.child(
                     div()
@@ -257,11 +258,11 @@ impl ProfileModalUi {
                         .child("Delete"),
                 )
             })
+            .when(!edit_mode, |row| row.child(div()))
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .justify_end()
                     .child(
                         div()
                             .id("profile-modal-save")
