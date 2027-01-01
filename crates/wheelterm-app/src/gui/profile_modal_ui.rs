@@ -1,6 +1,7 @@
 //! Unified profile create/edit modal (SSH / Serial / Local Shell).
 
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, rgb, App, Context, Entity, FocusHandle, Focusable, Window};
