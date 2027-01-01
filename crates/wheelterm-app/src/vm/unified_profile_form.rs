@@ -76,8 +76,14 @@ pub struct UnifiedProfileFormState {
 
 impl UnifiedProfileFormState {
     pub fn open_create(protocol: ProfileProtocol) -> Self {
+        let default_name = if protocol == ProfileProtocol::LocalShell {
+            "Local Shell".into()
+        } else {
+            String::new()
+        };
         let fields = UnifiedProfileFormFields {
             protocol,
+            name: default_name,
             port: "22".into(),
             baud_rate: "115200".into(),
             ..Default::default()
@@ -325,9 +331,14 @@ mod tests {
     }
 
     #[test]
+    fn local_shell_create_prefills_default_name() {
+        let form = UnifiedProfileFormState::open_create(ProfileProtocol::LocalShell);
+        assert_eq!(form.fields.name, "Local Shell");
+    }
+
+    #[test]
     fn local_shell_minimal_valid() {
         let mut form = UnifiedProfileFormState::open_create(ProfileProtocol::LocalShell);
-        form.fields.name = "shell".into();
         assert!(form.validate());
         let draft = form.to_local_shell_draft(None).unwrap();
         assert!(draft.shell.is_none());

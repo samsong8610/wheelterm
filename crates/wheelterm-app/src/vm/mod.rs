@@ -15,6 +15,7 @@ mod lock_screen;
 mod modal_focus;
 mod paste_confirm;
 mod profile_editor;
+mod profile_modal_layout;
 mod session_tree;
 mod settings_modal;
 mod sftp_browser;
@@ -48,7 +49,9 @@ pub use context_menu::{
     items_for_surface, ContextMenuActionId, ContextMenuItem, ContextMenuSurface,
     GroupExpansionState,
 };
-pub use dock_state::{DockNode, DockSessionRegistry, SplitAxis, TabId, TerminalTab};
+pub use dock_state::{
+    dock_panel_active_index, DockNode, DockSessionRegistry, SplitAxis, TabId, TerminalTab,
+};
 pub use host_key_confirm::{
     ApprovedFingerprintVerifier, HostKeyAction, HostKeyConfirmController, HostKeyModal,
 };
@@ -70,6 +73,9 @@ pub use modal_focus::{
 pub use paste_confirm::{PasteConfirmController, PasteConfirmView};
 pub use profile_editor::{
     default_ssh_draft, MemorySecretStore, ProfileEditorService, SshAuthMethod, SshProfileDraft,
+};
+pub use profile_modal_layout::{
+    profile_modal_total_height_px, PROFILE_MODAL_SCROLL_MAX_HEIGHT_PX, PROFILE_MODAL_WIDTH_PX,
 };
 pub use session_tree::{SessionTreeModel, SessionTreeNode};
 pub use settings_modal::{SettingsModalState, SettingsPersistSnapshot};
@@ -97,8 +103,8 @@ pub use theme_tokens::{
     WHEELTERM_DARK_ID, WHEELTERM_LIGHT_ID,
 };
 pub use transport_connect::{
-    connect_and_open_terminal, registry_with_transports, spawn_local_shell_session,
-    spawn_serial_session,
+    connect_and_open_terminal, quick_local_shell_profile, registry_with_transports,
+    spawn_local_shell_session, spawn_serial_session,
 };
 pub use transport_profiles::{
     local_shell_draft_from_profile, serial_draft_from_profile, LocalShellProfileDraft,

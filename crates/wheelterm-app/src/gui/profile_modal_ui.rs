@@ -1,13 +1,15 @@
 //! Unified profile create/edit modal (SSH / Serial / Local Shell).
 
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, rgb, App, Context, Entity, FocusHandle, Focusable, Window};
 
 use crate::vm::{
-    DeleteProfileConfirm, ProfileFormIntent, ProfileProtocol, SshAuthMethod,
-    UnifiedProfileFormState,
+    profile_modal_total_height_px, DeleteProfileConfirm, ProfileFormIntent, ProfileProtocol,
+    SshAuthMethod, UnifiedProfileFormState, PROFILE_MODAL_SCROLL_MAX_HEIGHT_PX,
+    PROFILE_MODAL_WIDTH_PX,
 };
 
 use super::ui_theme::{modal_card_surface, primary_button_surface, unified_modal_root};
@@ -31,6 +33,7 @@ pub struct ProfileModalUi {
     work_dir: Entity<InputState>,
     pub save_pending: bool,
     pub cancel_pending: bool,
+    pub delete_profile_pending: bool,
     pub delete_confirm_pending: bool,
     pub delete_cancel_pending: bool,
 }
@@ -56,6 +59,7 @@ impl ProfileModalUi {
             work_dir: cx.new(|cx| InputState::new(window, cx)),
             save_pending: false,
             cancel_pending: false,
+            delete_profile_pending: false,
             delete_confirm_pending: false,
             delete_cancel_pending: false,
         }
@@ -142,138 +146,227 @@ impl ProfileModalUi {
         let errors = form.errors;
         let (card_bg, card_border, card_fg) = modal_card_surface(cx);
         let (primary_bg, primary_fg) = primary_button_surface(cx);
+        let (
+            focus,
+            name,
+            group,
+            host,
+            port,
+            user,
+            password,
+            key_path,
+            passphrase,
+            proxy_jump,
+            serial_port,
+            baud,
+            shell_path,
+            work_dir,
+        ) = {
+            let ui = modal.read(cx);
+            (
+                ui.focus.clone(),
+                ui.name.clone(),
+                ui.group.clone(),
+                ui.host.clone(),
+                ui.port.clone(),
+                ui.user.clone(),
+                ui.password.clone(),
+                ui.key_path.clone(),
+                ui.passphrase.clone(),
+                ui.proxy_jump.clone(),
+                ui.serial_port.clone(),
+                ui.baud.clone(),
+                ui.shell_path.clone(),
+                ui.work_dir.clone(),
+            )
+        };
+
+        let scroll_body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(two_column_row(
+                labeled_input("Name", errors.name.as_deref(), &name),
+                labeled_input("Group (optional)", None, &group),
+            ))
+            .child(div().child("Protocol"))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(proto_btn(
+                        cx,
+                        modal,
+                        ProfileProtocol::Ssh,
+                        "SSH",
+                        edit_mode,
+                        protocol,
+                    ))
+                    .child(proto_btn(
+                        cx,
+                        modal,
+                        ProfileProtocol::Serial,
+                        "Serial",
+                        edit_mode,
+                        protocol,
+                    ))
+                    .child(proto_btn(
+                        cx,
+                        modal,
+                        ProfileProtocol::LocalShell,
+                        "Local",
+                        edit_mode,
+                        protocol,
+                    )),
+            )
+            .when(protocol == ProfileProtocol::Ssh, |el| {
+                el.child(two_column_row(
+                    labeled_input("Host", errors.host.as_deref(), &host),
+                    labeled_input("Port", errors.port.as_deref(), &port),
+                ))
+                .child(two_column_row(
+                    labeled_input("Username", errors.username.as_deref(), &user),
+                    labeled_input("ProxyJump (optional)", None, &proxy_jump),
+                ))
+                .child(div().child("Authentication"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(auth_btn(cx, SshAuthMethod::Password, "Password"))
+                        .child(auth_btn(cx, SshAuthMethod::PrivateKey, "Private key"))
+                        .child(auth_btn(cx, SshAuthMethod::SshAgent, "SSH Agent")),
+                )
+                .when(auth_method == SshAuthMethod::Password, |e| {
+                    e.child(labeled_input("Password (Keyring/Vault)", None, &password))
+                })
+                .when(auth_method == SshAuthMethod::PrivateKey, |e| {
+                    e.child(labeled_input("Private key path", None, &key_path))
+                        .child(labeled_input(
+                            "Passphrase (Keyring/Vault)",
+                            None,
+                            &passphrase,
+                        ))
+                })
+            })
+            .when(protocol == ProfileProtocol::Serial, |el| {
+                el.child(two_column_row(
+                    labeled_input("Serial port", errors.serial_port.as_deref(), &serial_port),
+                    labeled_input("Baud rate", errors.baud_rate.as_deref(), &baud),
+                ))
+            })
+            .when(protocol == ProfileProtocol::LocalShell, |el| {
+                el.child(two_column_row(
+                    labeled_input("Shell executable (empty = default)", None, &shell_path),
+                    labeled_input("Working directory (optional)", None, &work_dir),
+                ))
+            })
+            .when(errors.general.is_some(), |el| {
+                el.child(
+                    div()
+                        .text_color(rgb(0xff8888))
+                        .child(errors.general.clone().unwrap_or_default()),
+                )
+            });
+
+        let footer = div()
+            .flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .when(edit_mode, |row| {
+                row.child(
+                    div()
+                        .id("profile-modal-delete")
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .text_color(rgb(0xff8888))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.profile_modal
+                                .update(cx, |ui, _| ui.delete_profile_pending = true);
+                            cx.notify();
+                        }))
+                        .child("Delete"),
+                )
+            })
+            .when(!edit_mode, |row| row.child(div()))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("profile-modal-save")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .bg(primary_bg)
+                            .text_color(primary_fg)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.profile_modal
+                                    .update(cx, |ui, _| ui.save_pending = true);
+                                cx.notify();
+                            }))
+                            .child("Save"),
+                    )
+                    .child(
+                        div()
+                            .id("profile-modal-cancel")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.profile_modal
+                                    .update(cx, |ui, _| ui.cancel_pending = true);
+                                cx.notify();
+                            }))
+                            .child("Cancel"),
+                    ),
+            );
+
         Some(unified_modal_root(
             div()
                 .id("profile-modal")
-                .p_4()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .w(px(480.))
-                .max_h(px(560.))
-                .overflow_y_scroll()
+                .w(px(PROFILE_MODAL_WIDTH_PX))
+                .max_h(px(profile_modal_total_height_px()))
                 .bg(card_bg)
                 .border_1()
                 .border_color(card_border)
                 .text_color(card_fg)
                 .text_size(px(13.))
-                .track_focus(&modal.read(cx).focus)
-                .child(title)
-                .child(field_label("Name", errors.name.as_deref()))
-                .child(Input::new(&modal.read(cx).name))
-                .child(field_label("Group (optional)", None))
-                .child(Input::new(&modal.read(cx).group))
-                .child("Protocol")
+                .track_focus(&focus)
                 .child(
                     div()
-                        .flex()
-                        .gap_2()
-                        .child(proto_btn(
-                            cx,
-                            modal,
-                            ProfileProtocol::Ssh,
-                            "SSH",
-                            edit_mode,
-                            protocol,
-                        ))
-                        .child(proto_btn(
-                            cx,
-                            modal,
-                            ProfileProtocol::Serial,
-                            "Serial",
-                            edit_mode,
-                            protocol,
-                        ))
-                        .child(proto_btn(
-                            cx,
-                            modal,
-                            ProfileProtocol::LocalShell,
-                            "Local",
-                            edit_mode,
-                            protocol,
-                        )),
+                        .flex_shrink_0()
+                        .px_4()
+                        .pt_4()
+                        .pb_2()
+                        .text_size(px(15.))
+                        .child(title),
                 )
-                .when(protocol == ProfileProtocol::Ssh, |el| {
-                    el.child(field_label("Host", errors.host.as_deref()))
-                        .child(Input::new(&modal.read(cx).host))
-                        .child(field_label("Port", errors.port.as_deref()))
-                        .child(Input::new(&modal.read(cx).port))
-                        .child(field_label("Username", errors.username.as_deref()))
-                        .child(Input::new(&modal.read(cx).user))
-                        .child("ProxyJump (optional)")
-                        .child(Input::new(&modal.read(cx).proxy_jump))
-                        .child("Authentication")
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(auth_btn(cx, SshAuthMethod::Password, "Password"))
-                                .child(auth_btn(cx, SshAuthMethod::PrivateKey, "Private key"))
-                                .child(auth_btn(cx, SshAuthMethod::SshAgent, "SSH Agent")),
-                        )
-                        .when(auth_method == SshAuthMethod::Password, |e| {
-                            e.child("Password (Keyring/Vault)")
-                                .child(Input::new(&modal.read(cx).password))
-                        })
-                        .when(auth_method == SshAuthMethod::PrivateKey, |e| {
-                            e.child("Private key path")
-                                .child(Input::new(&modal.read(cx).key_path))
-                                .child("Passphrase (Keyring/Vault)")
-                                .child(Input::new(&modal.read(cx).passphrase))
-                        })
-                })
-                .when(protocol == ProfileProtocol::Serial, |el| {
-                    el.child(field_label("Serial port", errors.serial_port.as_deref()))
-                        .child(Input::new(&modal.read(cx).serial_port))
-                        .child(field_label("Baud rate", errors.baud_rate.as_deref()))
-                        .child(Input::new(&modal.read(cx).baud))
-                })
-                .when(protocol == ProfileProtocol::LocalShell, |el| {
-                    el.child("Shell executable (empty = default)")
-                        .child(Input::new(&modal.read(cx).shell_path))
-                        .child("Working directory (optional)")
-                        .child(Input::new(&modal.read(cx).work_dir))
-                })
-                .when(errors.general.is_some(), |el| {
-                    el.child(
-                        div()
-                            .text_color(rgb(0xff8888))
-                            .child(errors.general.clone().unwrap_or_default()),
-                    )
-                })
                 .child(
                     div()
-                        .flex()
-                        .gap_2()
-                        .mt_2()
-                        .child(
-                            div()
-                                .id("profile-modal-save")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .bg(primary_bg)
-                                .text_color(primary_fg)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.profile_modal
-                                        .update(cx, |ui, _| ui.save_pending = true);
-                                    cx.notify();
-                                }))
-                                .child("Save"),
-                        )
-                        .child(
-                            div()
-                                .id("profile-modal-cancel")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.profile_modal
-                                        .update(cx, |ui, _| ui.cancel_pending = true);
-                                    cx.notify();
-                                }))
-                                .child("Cancel"),
-                        ),
+                        .flex_shrink_0()
+                        .min_h(px(0.))
+                        .max_h(px(PROFILE_MODAL_SCROLL_MAX_HEIGHT_PX))
+                        .overflow_y_scrollbar()
+                        .px_4()
+                        .pb_2()
+                        .child(scroll_body),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .border_t_1()
+                        .border_color(card_border)
+                        .px_4()
+                        .py_3()
+                        .child(footer),
                 ),
             cx,
         ))
@@ -305,6 +398,25 @@ fn field_label(label: &'static str, err: Option<&str>) -> impl IntoElement {
     } else {
         div().child(label)
     }
+}
+
+fn labeled_input(
+    label: &'static str,
+    err: Option<&str>,
+    input: &Entity<InputState>,
+) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(field_label(label, err))
+        .child(Input::new(input))
+}
+
+fn two_column_row(left: impl IntoElement, right: impl IntoElement) -> impl IntoElement {
+    div().flex().gap_3().w_full().child(left).child(right)
 }
 
 fn proto_btn(

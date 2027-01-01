@@ -426,6 +426,8 @@ fn preset_bindings(preset: KeymapPresetId) -> Vec<(KeymapAction, KeyChord)> {
             (A::ZoomOut, mod_cmd("minus", false)),
             (A::ZoomReset, mod_cmd("0", false)),
             (A::FindInTerminal, mod_cmd("f", false)),
+            (A::NewSshSession, mod_cmd("n", false)),
+            (A::NewLocalShell, mod_cmd("t", false)),
         ],
         P::VsCode => vec![
             (A::OpenSettings, settings_chord()),
@@ -575,6 +577,24 @@ mod tests {
         let reg = KeymapRegistry::default();
         let action = reg.resolve_global("p", &mods(true, false));
         assert_eq!(action, Some(KeymapAction::CommandPalette));
+    }
+
+    #[test]
+    fn wheelterm_default_ctrl_n_new_ssh_profile() {
+        let reg = KeymapRegistry::with_preset(KeymapPresetId::WheelTermDefault);
+        assert_eq!(
+            reg.resolve_global("n", &mods(true, false)),
+            Some(KeymapAction::NewSshSession)
+        );
+    }
+
+    #[test]
+    fn wheelterm_default_ctrl_t_quick_local_shell() {
+        let reg = KeymapRegistry::with_preset(KeymapPresetId::WheelTermDefault);
+        assert_eq!(
+            reg.resolve_global("t", &mods(true, false)),
+            Some(KeymapAction::NewLocalShell)
+        );
     }
 
     #[test]

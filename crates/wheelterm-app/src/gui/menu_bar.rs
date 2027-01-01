@@ -68,7 +68,7 @@ const TOP_MENUS: &[TopMenuSpec] = &[
             MenuItemSpec {
                 label: "New SSH Profile…",
                 action: MenuAction::NewSshProfile,
-                shortcut: None,
+                shortcut: Some(KeymapAction::NewSshSession),
             },
             MenuItemSpec {
                 label: "New Serial Profile…",
@@ -76,9 +76,9 @@ const TOP_MENUS: &[TopMenuSpec] = &[
                 shortcut: None,
             },
             MenuItemSpec {
-                label: "New Local Shell…",
+                label: "New Local Shell",
                 action: MenuAction::NewLocalShell,
-                shortcut: None,
+                shortcut: Some(KeymapAction::NewLocalShell),
             },
             MenuItemSpec {
                 label: "Import SSH Config…",
