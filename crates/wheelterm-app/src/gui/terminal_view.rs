@@ -19,7 +19,11 @@ use wheelterm_terminal::{
 };
 
 use crate::gui::bridge::SessionBridge;
-use crate::vm::{PasteConfirmController, SearchMode, TabId, TerminalInteractionState};
+use crate::vm::{
+    encode_terminal_keystroke, GpuiModifiers, KeymapRegistry, PasteConfirmController, SearchMode,
+    TabId, TerminalInteractionState, TerminalKeystroke,
+};
+use parking_lot::RwLock;
 
 #[derive(Debug, Clone, Copy)]
 pub enum TerminalContextRequest {
@@ -33,6 +37,7 @@ pub struct TerminalPanel {
     pub slot: usize,
     focus: FocusHandle,
     bridge: Arc<SessionBridge>,
+    keymap: Arc<RwLock<KeymapRegistry>>,
     engine: Mutex<AlacrittyTerminalEngine>,
     interaction: Mutex<TerminalInteractionState>,
     paste: Mutex<PasteConfirmController>,
@@ -54,6 +59,7 @@ impl TerminalPanel {
         tab_id: TabId,
         slot: usize,
         bridge: Arc<SessionBridge>,
+        keymap: Arc<RwLock<KeymapRegistry>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -63,6 +69,7 @@ impl TerminalPanel {
             slot,
             focus: cx.focus_handle(),
             bridge,
+            keymap,
             engine: Mutex::new(AlacrittyTerminalEngine::with_scrollback(80, 24, 5000)),
             interaction: Mutex::new(TerminalInteractionState::default()),
             paste: Mutex::new(PasteConfirmController::default()),
@@ -170,12 +177,33 @@ impl TerminalPanel {
                 let _ = text;
             }
         }
-        if let Some(ch) = &keystroke.key_char {
-            if let Some(bytes) = self.offer_paste_if_needed(ch) {
-                self.session_write(&bytes);
-            } else if matches!(self.paste.lock().view, crate::vm::PasteConfirmView::Hidden) {
-                self.session_write(ch.as_bytes());
+
+        let mods = GpuiModifiers {
+            control: keystroke.modifiers.control,
+            alt: keystroke.modifiers.alt,
+            shift: keystroke.modifiers.shift,
+            platform: keystroke.modifiers.platform,
+        };
+        let terminal_key = TerminalKeystroke {
+            key: &keystroke.key,
+            modifiers: mods,
+            key_char: keystroke.key_char.as_deref(),
+        };
+        let keymap = self.keymap.read();
+        let Some(bytes) = encode_terminal_keystroke(&terminal_key, &keymap) else {
+            return;
+        };
+        drop(keymap);
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            if let Some(pasted) = self.offer_paste_if_needed(text) {
+                self.session_write(&pasted);
+                cx.notify();
+                return;
             }
+        }
+        if matches!(self.paste.lock().view, crate::vm::PasteConfirmView::Hidden) {
+            self.session_write(&bytes);
+            cx.notify();
         }
     }
 
@@ -321,7 +349,8 @@ impl EntityInputHandler for TerminalPanel {
             let _ = self.paste.lock().offer_paste(text, &self.paste_guard);
             cx.notify();
         } else {
-            *self.preedit.lock() = text.to_string();
+            self.session_write(text.as_bytes());
+            self.preedit.lock().clear();
         }
         cx.notify();
     }
@@ -410,8 +439,14 @@ impl Render for TerminalPanel {
             let theme = cx.theme();
             (theme.background, theme.foreground)
         };
+        #[cfg(windows)]
+        let term_font = "Cascadia Mono";
+        #[cfg(not(windows))]
+        let term_font = "monospace";
         div()
             .id(format!("term-{}", self.slot))
+            .font_family(term_font)
+            .line_height(px(18.))
             .text_size(px(13.))
             .bg(term_bg)
             .text_color(term_fg)
@@ -485,6 +520,15 @@ impl Render for TerminalPanel {
                     .flex_1()
                     .flex()
                     .flex_col()
+                    .px_3()
+                    .py_2()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _event: &gpui_kit::MouseDownEvent, window, cx| {
+                            this.focus_handle(cx).focus(window, cx);
+                            cx.notify();
+                        }),
+                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
