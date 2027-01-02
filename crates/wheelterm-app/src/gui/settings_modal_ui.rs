@@ -278,28 +278,7 @@ impl SettingsModalUi {
                     div()
                         .mt_2()
                         .flex()
-                        .justify_end()
                         .gap_2()
-                        .child(
-                            div()
-                                .id("settings-cancel")
-                                .cursor_pointer()
-                                .px_3()
-                                .py_1()
-                                .rounded(px(4.))
-                                .border_1()
-                                .border_color(card_border)
-                                .on_click({
-                                    let settings = settings.clone();
-                                    cx.listener(move |_, _, _, cx| {
-                                        settings.update(cx, |ui, cx| {
-                                            ui.cancel_pending = true;
-                                            cx.notify();
-                                        });
-                                    })
-                                })
-                                .child("Cancel"),
-                        )
                         .child(
                             div()
                                 .id("settings-apply")
@@ -319,6 +298,26 @@ impl SettingsModalUi {
                                     })
                                 })
                                 .child("Apply"),
+                        )
+                        .child(
+                            div()
+                                .id("settings-cancel")
+                                .cursor_pointer()
+                                .px_3()
+                                .py_1()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(card_border)
+                                .on_click({
+                                    let settings = settings.clone();
+                                    cx.listener(move |_, _, _, cx| {
+                                        settings.update(cx, |ui, cx| {
+                                            ui.cancel_pending = true;
+                                            cx.notify();
+                                        });
+                                    })
+                                })
+                                .child("Cancel"),
                         ),
                 ),
             cx,

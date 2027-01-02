@@ -51,7 +51,8 @@ pub use context_menu::{
     GroupExpansionState,
 };
 pub use dock_state::{
-    dock_panel_active_index, DockNode, DockSessionRegistry, SplitAxis, TabId, TerminalTab,
+    dock_panel_active_index, tabs_at_path_are_empty, DockNode, DockSessionRegistry, SplitAxis,
+    TabId, TerminalTab,
 };
 pub use host_key_confirm::{
     ApprovedFingerprintVerifier, HostKeyAction, HostKeyConfirmController, HostKeyModal,

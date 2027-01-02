@@ -21,6 +21,9 @@ pub const WORKSPACE_SCHEMA_VERSION: u32 = 2;
 pub struct PersistedWorkspace {
     pub schema_version: u32,
     pub layout: DockNode,
+    /// Which split pane receives new terminal tabs after restore.
+    #[serde(default)]
+    pub tab_focus_path: Vec<usize>,
     pub open_profile_ids: Vec<ProfileId>,
     pub tab_titles: Vec<(Uuid, String)>,
     #[serde(default)]
@@ -113,6 +116,7 @@ impl LayoutRestoreController {
         PersistedWorkspace {
             schema_version: WORKSPACE_SCHEMA_VERSION,
             layout: registry.layout.clone(),
+            tab_focus_path: registry.tab_focus_path.clone(),
             open_profile_ids,
             tab_titles,
             chrome: ChromeLayoutState::default(),
@@ -155,6 +159,7 @@ impl LayoutRestoreController {
     pub fn apply_layout_to(&self, registry: &mut DockSessionRegistry) {
         if let Some(snap) = &self.snapshot {
             registry.layout = snap.layout.clone();
+            registry.tab_focus_path = snap.tab_focus_path.clone();
         }
     }
 
@@ -257,6 +262,7 @@ impl LayoutRestoreController {
         Ok(Some(Self::load(PersistedWorkspace {
             schema_version: schema_version as u32,
             layout,
+            tab_focus_path: Vec::new(),
             open_profile_ids,
             tab_titles,
             chrome: blob.chrome,

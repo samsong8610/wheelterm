@@ -33,19 +33,6 @@ pub enum MenuAction {
     ZoomIn,
     ZoomOut,
     ZoomReset,
-    ThemeWheelTermDark,
-    ThemeWheelTermLight,
-    ImportCustomTheme,
-    OpenThemesFolder,
-    KeymapWheelTermDefault,
-    KeymapVsCode,
-    KeymapZed,
-    KeymapVisualStudio,
-    KeymapEclipse,
-    ExportKeymapJson,
-    ImportKeymapJson,
-    /// Index into the app's custom theme quick-pick list (built when opening View).
-    SwitchCustomTheme(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -185,61 +172,6 @@ const TOP_MENUS: &[TopMenuSpec] = &[
                 action: MenuAction::ZoomReset,
                 shortcut: Some(KeymapAction::ZoomReset),
             },
-            MenuItemSpec {
-                label: "Theme: WheelTerm Dark",
-                action: MenuAction::ThemeWheelTermDark,
-                shortcut: None,
-            },
-            MenuItemSpec {
-                label: "Theme: WheelTerm Light",
-                action: MenuAction::ThemeWheelTermLight,
-                shortcut: None,
-            },
-            MenuItemSpec {
-                label: "Import Custom Theme…",
-                action: MenuAction::ImportCustomTheme,
-                shortcut: None,
-            },
-            MenuItemSpec {
-                label: "Open Themes Folder",
-                action: MenuAction::OpenThemesFolder,
-                shortcut: None,
-            },
-            MenuItemSpec {
-                label: "Keymap: WheelTerm Default",
-                action: MenuAction::KeymapWheelTermDefault,
-                shortcut: None,
-            },
-            MenuItemSpec {
-                label: "Keymap: VS Code",
-                action: MenuAction::KeymapVsCode,
-                shortcut: None,
-            },
-            MenuItemSpec {
-                label: "Keymap: Zed",
-                action: MenuAction::KeymapZed,
-                shortcut: None,
-            },
-            MenuItemSpec {
-                label: "Keymap: Visual Studio",
-                action: MenuAction::KeymapVisualStudio,
-                shortcut: None,
-            },
-            MenuItemSpec {
-                label: "Keymap: Eclipse",
-                action: MenuAction::KeymapEclipse,
-                shortcut: None,
-            },
-            MenuItemSpec {
-                label: "Export Keymap JSON…",
-                action: MenuAction::ExportKeymapJson,
-                shortcut: None,
-            },
-            MenuItemSpec {
-                label: "Import Keymap JSON…",
-                action: MenuAction::ImportKeymapJson,
-                shortcut: None,
-            },
         ],
     },
     TopMenuSpec {
@@ -334,7 +266,6 @@ impl InWindowMenuBar {
     pub fn render_dropdown<State>(
         open_top: usize,
         keymap: &KeymapRegistry,
-        extra_theme_labels: &[String],
         cx: &mut gpui_kit::Context<State>,
         on_action: impl Fn(&mut State, MenuAction, &mut gpui_kit::Window, &mut gpui_kit::Context<State>)
             + Clone
@@ -346,22 +277,17 @@ impl InWindowMenuBar {
         let theme = cx.theme();
         let menu = &TOP_MENUS[open_top];
         let left = (open_top as f32) * 48.0;
-        let static_items = menu.items.iter().map(|item| {
-            let shortcut = item
-                .shortcut
-                .map(|a| shortcut_label(keymap, a))
-                .unwrap_or_default();
-            let action = item.action;
-            (item.label.to_string(), action, shortcut)
-        });
-        let custom_items = extra_theme_labels.iter().enumerate().map(|(idx, label)| {
-            (
-                label.clone(),
-                MenuAction::SwitchCustomTheme(idx),
-                String::new(),
-            )
-        });
-        let rows: Vec<(String, MenuAction, String)> = static_items.chain(custom_items).collect();
+        let rows: Vec<(String, MenuAction, String)> = menu
+            .items
+            .iter()
+            .map(|item| {
+                let shortcut = item
+                    .shortcut
+                    .map(|a| shortcut_label(keymap, a))
+                    .unwrap_or_default();
+                (item.label.to_string(), item.action, shortcut)
+            })
+            .collect();
         div()
             .absolute()
             .left(px(left))
@@ -391,5 +317,30 @@ impl InWindowMenuBar {
                     .child(label)
                     .child(div().text_color(theme.muted_foreground).child(shortcut))
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_menu_excludes_theme_and_keymap_entries() {
+        let view = TOP_MENUS
+            .iter()
+            .find(|m| m.title == "View")
+            .expect("View menu");
+        for item in view.items {
+            assert!(
+                !item.label.starts_with("Theme:"),
+                "theme items belong in Settings / command palette: {}",
+                item.label
+            );
+            assert!(
+                !item.label.starts_with("Keymap:"),
+                "keymap items belong in Settings: {}",
+                item.label
+            );
+        }
     }
 }

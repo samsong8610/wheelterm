@@ -35,6 +35,10 @@ impl BasePanel for WelcomePanel {
     fn panel_name(&self) -> &'static str {
         "welcome"
     }
+
+    fn closable(&self, _: &App) -> bool {
+        false
+    }
 }
 
 impl Panel for WelcomePanel {
@@ -112,7 +116,7 @@ impl Render for WelcomePanel {
                         cx,
                         "welcome-local-shell",
                         WelcomeAction::NewLocalShellProfile,
-                        "Open Local Shell Profile",
+                        "Open Local Shell",
                     ))
                     .child(welcome_btn(
                         cx,

@@ -43,9 +43,20 @@ where
     let axis = layout.axis;
     let center_x = layout.center_x;
     let center_y = layout.center_y;
-    let (w, h, cursor) = match axis {
-        SplitAxis::Horizontal => (px(SPLIT_HANDLE_HIT_PX), px(48.), CursorStyle::ResizeColumn),
-        SplitAxis::Vertical => (px(48.), px(SPLIT_HANDLE_HIT_PX), CursorStyle::ResizeRow),
+    let line_color = if active { theme.primary } else { theme.border };
+    let (hit_w, hit_h, cursor, line) = match axis {
+        SplitAxis::Horizontal => (
+            px(SPLIT_HANDLE_HIT_PX),
+            px(48.),
+            CursorStyle::ResizeColumn,
+            div().w(px(1.)).h_full().bg(line_color),
+        ),
+        SplitAxis::Vertical => (
+            px(48.),
+            px(SPLIT_HANDLE_HIT_PX),
+            CursorStyle::ResizeRow,
+            div().h(px(1.)).w_full().bg(line_color),
+        ),
     };
     div()
         .id(format!("split-handle-{}", path_for_press.len()))
@@ -57,10 +68,12 @@ where
             } else {
                 f32::from(SPLIT_HANDLE_HIT_PX) * 0.5
             }))
-        .w(w)
-        .h(h)
+        .w(hit_w)
+        .h(hit_h)
+        .flex()
+        .items_center()
+        .justify_center()
         .cursor(cursor)
-        .bg(if active { theme.primary } else { theme.border })
         .on_mouse_down(MouseButton::Left, {
             let on_press = on_press.clone();
             let path = path_for_press.clone();
@@ -104,4 +117,5 @@ where
             let on_drag_end = on_drag_end.clone();
             cx.listener(move |state, _, window, cx| on_drag_end(state, window, cx))
         })
+        .child(line)
 }

@@ -276,42 +276,25 @@ impl ProfileModalUi {
             .items_center()
             .justify_between()
             .gap_2()
-            .when(edit_mode, |row| {
-                row.child(
-                    div()
-                        .id("profile-modal-delete")
-                        .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .text_color(rgb(0xff8888))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.profile_modal
-                                .update(cx, |ui, _| ui.delete_profile_pending = true);
-                            cx.notify();
-                        }))
-                        .child("Delete"),
-                )
-            })
-            .when(!edit_mode, |row| row.child(div()))
+            .child(
+                div()
+                    .id("profile-modal-save")
+                    .cursor_pointer()
+                    .px_2()
+                    .py_1()
+                    .bg(primary_bg)
+                    .text_color(primary_fg)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.profile_modal
+                            .update(cx, |ui, _| ui.save_pending = true);
+                        cx.notify();
+                    }))
+                    .child("Save"),
+            )
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(
-                        div()
-                            .id("profile-modal-save")
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .bg(primary_bg)
-                            .text_color(primary_fg)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.profile_modal
-                                    .update(cx, |ui, _| ui.save_pending = true);
-                                cx.notify();
-                            }))
-                            .child("Save"),
-                    )
                     .child(
                         div()
                             .id("profile-modal-cancel")
@@ -324,7 +307,23 @@ impl ProfileModalUi {
                                 cx.notify();
                             }))
                             .child("Cancel"),
-                    ),
+                    )
+                    .when(edit_mode, |row| {
+                        row.child(
+                            div()
+                                .id("profile-modal-delete")
+                                .cursor_pointer()
+                                .px_2()
+                                .py_1()
+                                .text_color(rgb(0xff8888))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.profile_modal
+                                        .update(cx, |ui, _| ui.delete_profile_pending = true);
+                                    cx.notify();
+                                }))
+                                .child("Delete"),
+                        )
+                    }),
             );
 
         Some(unified_modal_root(

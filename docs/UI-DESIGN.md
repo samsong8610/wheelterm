@@ -31,8 +31,23 @@
 
 ### 1.4 分屏 Pane
 
-- 水平/垂直分割线 4–6px 热区；Pane 最小 **200×120** 逻辑像素。  
-- 双击分割线复位 **50/50**（`vm::reset_split_ratio`），比例随 `layout_restore` 持久化。
+- 水平/垂直分割线 4–6px 热区，热区中央可见 **1px** 主题分割线（hover/拖拽高亮 `primary`）；Pane 最小 **200×120** 逻辑像素。  
+- 双击分割线复位 **50/50**（`vm::reset_split_ratio`），比例随 `layout_restore` 持久化。  
+- 新建分栏默认仅展示 **Welcome 空态**（快捷创建 SSH / Local Shell）；新会话标签落入当前焦点分栏（`DockSessionRegistry::tab_focus_path`）。
+
+### 1.4.1 终端标签与侧栏
+
+- 可关闭终端标签在标签栏右侧显示 **×**（Welcome 标签不可关）。  
+- 侧栏折叠时隐藏 sidebar 宽度拖拽条与竖向分割线（`ChromeLayoutState::sidebar_resize_handle_visible`）。
+
+### 1.4.2 弹窗按钮顺序（U9）
+
+所有模态框底栏统一：**主操作（Save / Apply / Create / Confirm / Unlock / Trust 等）在最左**，取消 / 跳过 / 删除等次级操作在其右侧。
+
+### 1.4.3 主题与 Keymap 入口（U9）
+
+- **View 菜单**不再包含 Theme / Keymap 项；主题与键位预设统一在 **`Edit → Settings`**（`Ctrl+,`）与命令面板。  
+- 命令面板仍保留 **`Theme: WheelTerm Light` / `Theme: WheelTerm Dark`** 等快捷项（兼容 Windows E2E-11）。
 
 ### 1.5 Status Bar（U1）
 
