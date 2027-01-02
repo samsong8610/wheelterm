@@ -100,6 +100,28 @@ impl LockUnlockOutcome {
     }
 }
 
+/// Global keystroke routing while the lock / startup-unlock overlay is visible.
+///
+/// The overlay password input handles typing and backspace itself; the app-wide
+/// handler must not mutate the field value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockOverlayKeystrokeAction {
+    AttemptUnlock,
+    ConsumeOnly,
+}
+
+pub fn lock_overlay_keystroke_action(key: &str) -> LockOverlayKeystrokeAction {
+    if key == "enter" {
+        LockOverlayKeystrokeAction::AttemptUnlock
+    } else {
+        LockOverlayKeystrokeAction::ConsumeOnly
+    }
+}
+
+pub fn lock_overlay_should_focus_password(show_lock: bool, keyring_only: bool) -> bool {
+    show_lock && !keyring_only
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +180,27 @@ mod tests {
             LockUnlockOutcome::KeyringOnlyDegraded
         );
         assert!(!lock.is_locked());
+    }
+
+    #[test]
+    fn lock_overlay_enter_submits_other_keys_are_consumed_without_mutation() {
+        assert_eq!(
+            lock_overlay_keystroke_action("enter"),
+            LockOverlayKeystrokeAction::AttemptUnlock
+        );
+        for key in ["escape", "backspace", "a", "space", "tab"] {
+            assert_eq!(
+                lock_overlay_keystroke_action(key),
+                LockOverlayKeystrokeAction::ConsumeOnly,
+                "key {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn lock_overlay_password_focus_when_unlock_field_shown() {
+        assert!(!lock_overlay_should_focus_password(false, false));
+        assert!(!lock_overlay_should_focus_password(true, true));
+        assert!(lock_overlay_should_focus_password(true, false));
     }
 }

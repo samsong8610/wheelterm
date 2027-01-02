@@ -70,21 +70,22 @@ use crate::operability::{
 use crate::vm::{
     apply_split_ratio, change_vault_password_validated, clamp_window_size,
     create_vault_with_validated_password, default_ssh_draft, import_theme_file, items_for_surface,
-    layout_split_handles, local_shell_draft_from_profile, modal_blocks_global_shortcuts,
-    on_modal_enter, on_modal_escape, quick_local_shell_profile, reset_split_at_path,
-    resolve_active_modal, serial_draft_from_profile, sidebar_width_after_drag, split_at_path,
-    split_ratio_after_drag, status_bar_center_metrics, status_bar_left_text, truncate_status_end,
-    ActiveModal, ActivityRailView, ChromeLayoutState, CommandPalette, ConnectionFlowController,
+    layout_split_handles, local_shell_draft_from_profile, lock_overlay_keystroke_action,
+    lock_overlay_should_focus_password, modal_blocks_global_shortcuts, on_modal_enter,
+    on_modal_escape, quick_local_shell_profile, reset_split_at_path, resolve_active_modal,
+    serial_draft_from_profile, sidebar_width_after_drag, split_at_path, split_ratio_after_drag,
+    status_bar_center_metrics, status_bar_left_text, truncate_status_end, ActiveModal,
+    ActivityRailView, ChromeLayoutState, CommandPalette, ConnectionFlowController,
     ContextMenuActionId, ContextMenuSurface, DeleteProfileConfirm, GpuiModifiers,
     GroupExpansionState, HostKeyConfirmController, HostKeyModal, KeymapAction, KeymapPresetId,
-    KeymapRegistry, LayoutRestoreController, LocalVaultChoice, LockScreenConfig,
-    LockScreenController, LockUnlockOutcome, ModalEnterOutcome, ModalEscapeOutcome, PaletteAction,
-    PasteConfirmView, ProfileEditorService, ProfileFormIntent, ProfileProtocol, ReconnectPolicy,
-    SessionIntent, SessionPlan, SessionTreeModel, SettingsModalState, SplitAxis, SshAuthMethod,
-    SshConfigImportModel, SshProfileDraft, SyncInputRegistry, TabId, TabRenderCoordinator,
-    ThemeLoader, TunnelFormModal, TunnelPanelModel, UiPreferences, UiZoomState,
-    UnifiedProfileFormState, VaultGateState, VaultOperationError, ACTIVITY_RAIL_WIDTH_PX,
-    STATUS_BAR_HEIGHT_PX, WHEELTERM_DARK_ID, WHEELTERM_LIGHT_ID,
+    KeymapRegistry, LayoutRestoreController, LocalVaultChoice, LockOverlayKeystrokeAction,
+    LockScreenConfig, LockScreenController, LockUnlockOutcome, ModalEnterOutcome,
+    ModalEscapeOutcome, PaletteAction, PasteConfirmView, ProfileEditorService, ProfileFormIntent,
+    ProfileProtocol, ReconnectPolicy, SessionIntent, SessionPlan, SessionTreeModel,
+    SettingsModalState, SplitAxis, SshAuthMethod, SshConfigImportModel, SshProfileDraft,
+    SyncInputRegistry, TabId, TabRenderCoordinator, ThemeLoader, TunnelFormModal, TunnelPanelModel,
+    UiPreferences, UiZoomState, UnifiedProfileFormState, VaultGateState, VaultOperationError,
+    ACTIVITY_RAIL_WIDTH_PX, STATUS_BAR_HEIGHT_PX, WHEELTERM_DARK_ID, WHEELTERM_LIGHT_ID,
 };
 use activity_rail::ActivityRail;
 use menu_bar::{InWindowMenuBar, MenuAction};
@@ -2401,23 +2402,10 @@ impl AppState {
             return;
         }
         if self.lock_screen.is_locked() || self.vault_startup_unlock_pending() {
-            if keystroke.key == "enter" || keystroke.key == "escape" {
-                if keystroke.key == "enter" {
-                    self.attempt_unlock(window, cx);
-                }
-                return;
-            }
-            if keystroke.key == "backspace" {
-                return;
-            }
-            if let Some(ch) = &keystroke.key_char {
-                let typed = ch.clone();
-                self.lock_ui.update(cx, |ui, cx| {
-                    let current = ui.password_input.read(cx).value().to_string();
-                    ui.password_input.update(cx, |input, cx| {
-                        input.set_value(format!("{current}{typed}"), window, cx);
-                    });
-                });
+            if lock_overlay_keystroke_action(&keystroke.key)
+                == LockOverlayKeystrokeAction::AttemptUnlock
+            {
+                self.attempt_unlock(window, cx);
             }
             return;
         }
@@ -2635,6 +2623,16 @@ impl AppState {
     }
 
     fn poll_lock_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let show_lock = self.lock_screen.is_locked() || self.vault_startup_unlock_pending();
+        let keyring_only = self.lock_ui.read(cx).keyring_only;
+        if lock_overlay_should_focus_password(show_lock, keyring_only) {
+            self.lock_ui.update(cx, |ui, cx| {
+                let input = ui.password_input.read(cx);
+                if !input.focus_handle(cx).is_focused(window) {
+                    input.focus_handle(cx).focus(window, cx);
+                }
+            });
+        }
         let submit = self.lock_ui.read(cx).submit_pending;
         if submit {
             self.lock_ui.update(cx, |ui, _| ui.submit_pending = false);

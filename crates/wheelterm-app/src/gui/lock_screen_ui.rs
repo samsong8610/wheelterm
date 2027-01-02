@@ -18,7 +18,7 @@ pub struct LockScreenUi {
 impl LockScreenUi {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            password_input: cx.new(|cx| InputState::new(window, cx)),
+            password_input: cx.new(|cx| InputState::new(window, cx).masked(true)),
             error_message: String::new(),
             submit_pending: false,
             keyring_only: false,
@@ -95,7 +95,7 @@ impl LockScreenUi {
                                     .gap_2()
                                     .when(!keyring_only, |el| {
                                         el.child(div().child("Master password"))
-                                            .child(Input::new(&self.password_input))
+                                            .child(Input::new(&self.password_input).mask_toggle())
                                     })
                                     .when(!err.is_empty(), |el| {
                                         el.child(div().text_color(theme.danger).child(err))

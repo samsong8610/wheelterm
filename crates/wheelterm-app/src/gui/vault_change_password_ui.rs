@@ -21,9 +21,9 @@ impl VaultChangePasswordUi {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             open: false,
-            current_input: cx.new(|cx| InputState::new(window, cx)),
-            new_input: cx.new(|cx| InputState::new(window, cx)),
-            confirm_input: cx.new(|cx| InputState::new(window, cx)),
+            current_input: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            new_input: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            confirm_input: cx.new(|cx| InputState::new(window, cx).masked(true)),
             error_message: String::new(),
             submit_pending: false,
             cancel_pending: false,
@@ -99,11 +99,11 @@ impl VaultChangePasswordUi {
                                     .child("Change Vault Master Password"),
                             )
                             .child(div().child("Current master password"))
-                            .child(Input::new(&self.current_input))
+                            .child(Input::new(&self.current_input).mask_toggle())
                             .child(div().child("New master password (min. 8 characters)"))
-                            .child(Input::new(&self.new_input))
+                            .child(Input::new(&self.new_input).mask_toggle())
                             .child(div().child("Confirm new master password"))
-                            .child(Input::new(&self.confirm_input))
+                            .child(Input::new(&self.confirm_input).mask_toggle())
                             .when(!err.is_empty(), |el| {
                                 el.child(div().text_color(theme.danger).child(err))
                             })

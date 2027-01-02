@@ -20,8 +20,8 @@ pub struct VaultSetupUi {
 impl VaultSetupUi {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            password_input: cx.new(|cx| InputState::new(window, cx)),
-            confirm_input: cx.new(|cx| InputState::new(window, cx)),
+            password_input: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            confirm_input: cx.new(|cx| InputState::new(window, cx).masked(true)),
             error_message: String::new(),
             submit_pending: false,
             skip_keyring_pending: false,
@@ -99,9 +99,9 @@ impl VaultSetupUi {
                                     .flex_col()
                                     .gap_2()
                                     .child(div().child("Master password"))
-                                    .child(Input::new(&self.password_input))
+                                    .child(Input::new(&self.password_input).mask_toggle())
                                     .child(div().child("Confirm master password"))
-                                    .child(Input::new(&self.confirm_input))
+                                    .child(Input::new(&self.confirm_input).mask_toggle())
                                     .when(!err.is_empty(), |el| {
                                         el.child(
                                             div()
