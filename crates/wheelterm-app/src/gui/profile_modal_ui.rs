@@ -49,9 +49,9 @@ impl ProfileModalUi {
             host: cx.new(|cx| InputState::new(window, cx)),
             port: cx.new(|cx| InputState::new(window, cx)),
             user: cx.new(|cx| InputState::new(window, cx)),
-            password: cx.new(|cx| InputState::new(window, cx)),
+            password: cx.new(|cx| InputState::new(window, cx).masked(true)),
             key_path: cx.new(|cx| InputState::new(window, cx)),
-            passphrase: cx.new(|cx| InputState::new(window, cx)),
+            passphrase: cx.new(|cx| InputState::new(window, cx).masked(true)),
             proxy_jump: cx.new(|cx| InputState::new(window, cx)),
             serial_port: cx.new(|cx| InputState::new(window, cx)),
             baud: cx.new(|cx| InputState::new(window, cx)),
@@ -239,11 +239,15 @@ impl ProfileModalUi {
                         .child(auth_btn(cx, SshAuthMethod::SshAgent, "SSH Agent")),
                 )
                 .when(auth_method == SshAuthMethod::Password, |e| {
-                    e.child(labeled_input("Password (Keyring/Vault)", None, &password))
+                    e.child(labeled_secret_input(
+                        "Password (Keyring/Vault)",
+                        None,
+                        &password,
+                    ))
                 })
                 .when(auth_method == SshAuthMethod::PrivateKey, |e| {
                     e.child(labeled_input("Private key path", None, &key_path))
-                        .child(labeled_input(
+                        .child(labeled_secret_input(
                             "Passphrase (Keyring/Vault)",
                             None,
                             &passphrase,
@@ -420,6 +424,21 @@ fn labeled_input(
         .gap_1()
         .child(field_label(label, err))
         .child(Input::new(input))
+}
+
+fn labeled_secret_input(
+    label: &'static str,
+    err: Option<&str>,
+    input: &Entity<InputState>,
+) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(field_label(label, err))
+        .child(Input::new(input).mask_toggle())
 }
 
 fn two_column_row(left: impl IntoElement, right: impl IntoElement) -> impl IntoElement {

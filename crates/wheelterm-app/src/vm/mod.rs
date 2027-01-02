@@ -66,7 +66,10 @@ pub use layout_restore::{
     LayoutRestoreController, PersistedWorkspace, ReconnectPolicy, UiPreferences,
     WORKSPACE_SCHEMA_VERSION,
 };
-pub use lock_screen::{LockScreenConfig, LockScreenController, LockUnlockOutcome};
+pub use lock_screen::{
+    lock_overlay_keystroke_action, lock_overlay_should_focus_password, LockOverlayKeystrokeAction,
+    LockScreenConfig, LockScreenController, LockUnlockOutcome,
+};
 pub use modal_focus::{
     modal_blocks_global_shortcuts, on_modal_enter, on_modal_escape, resolve_active_modal,
     ActiveModal, ModalEnterOutcome, ModalEscapeOutcome, ModalStackInputs, MODAL_CARD_RADIUS_PX,
