@@ -29,13 +29,16 @@ where
     State: 'static,
 {
     let theme = cx.theme();
+    let line_color = if active { theme.primary } else { theme.border };
     div()
         .id("sidebar-resize-handle")
         .flex_shrink_0()
         .w(px(SPLIT_HANDLE_HIT_PX))
         .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
         .cursor(CursorStyle::ResizeColumn)
-        .bg(if active { theme.primary } else { theme.border })
         .on_mouse_down(MouseButton::Left, {
             let on_press = on_press.clone();
             cx.listener(move |state, event: &gpui_kit::MouseDownEvent, window, cx| {
@@ -61,4 +64,5 @@ where
             let on_drag_end = on_drag_end.clone();
             cx.listener(move |state, _, window, cx| on_drag_end(state, window, cx))
         })
+        .child(div().w(px(1.)).h_full().bg(line_color))
 }

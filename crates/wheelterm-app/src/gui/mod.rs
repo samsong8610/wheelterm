@@ -3,6 +3,7 @@
 mod activity_rail;
 mod bridge;
 mod chrome_icons;
+mod chrome_tooltips;
 mod command_palette_ui;
 mod context_menu_ui;
 mod dock_shell;
@@ -209,6 +210,7 @@ impl AppState {
         let bridge = Arc::new(SessionBridge::new(host_key.approved_set()));
         let (area, skin) = DockSkin::dock_area("wheelterm-main", None, window, cx);
         skin.set_panel_style(gpui_kit::component::dock::PanelStyle::TabBar, cx);
+        skin.set_close_button_visible(true, cx);
 
         let sidebar = cx.new(|cx| SessionSidebar::new(window, cx));
         let tunnel_panel = cx.new(|cx| TunnelDockPanel::new(window, cx));
@@ -2062,11 +2064,10 @@ impl AppState {
         }
     }
 
-    fn split_dock(&mut self, axis: SplitAxis, _window: &mut Window, cx: &mut Context<Self>) {
-        use crate::vm::DockSessionRegistry;
-        let current = std::mem::take(&mut self.connection_flow.dock.layout);
-        self.connection_flow.dock.layout = DockSessionRegistry::split_active(axis, current);
+    fn split_dock(&mut self, axis: SplitAxis, window: &mut Window, cx: &mut Context<Self>) {
+        self.connection_flow.dock.split_focused_pane(axis);
         self.persist_workspace();
+        self.apply_dock_layout(window, cx);
         cx.notify();
     }
 
@@ -2223,54 +2224,6 @@ impl AppState {
             }
             MenuAction::Paste => {
                 self.status = "Paste into focused terminal (Ctrl+V / bracketed paste)".into();
-            }
-            MenuAction::ThemeWheelTermDark => {
-                self.apply_theme_id(WHEELTERM_DARK_ID, window, cx);
-            }
-            MenuAction::ThemeWheelTermLight => {
-                self.apply_theme_id(WHEELTERM_LIGHT_ID, window, cx);
-            }
-            MenuAction::ImportCustomTheme => {
-                self.import_custom_theme_dialog(window, cx);
-            }
-            MenuAction::OpenThemesFolder => {
-                self.open_themes_folder(cx);
-            }
-            MenuAction::KeymapWheelTermDefault => {
-                self.set_keymap_preset(KeymapPresetId::WheelTermDefault, window, cx);
-            }
-            MenuAction::KeymapVsCode => {
-                self.set_keymap_preset(KeymapPresetId::VsCode, window, cx);
-            }
-            MenuAction::KeymapZed => {
-                self.set_keymap_preset(KeymapPresetId::Zed, window, cx);
-            }
-            MenuAction::KeymapVisualStudio => {
-                self.set_keymap_preset(KeymapPresetId::VisualStudio, window, cx);
-            }
-            MenuAction::KeymapEclipse => {
-                self.set_keymap_preset(KeymapPresetId::Eclipse, window, cx);
-            }
-            MenuAction::ExportKeymapJson => {
-                if let Err(err) = self.export_keymap_json() {
-                    self.status = err;
-                }
-                cx.notify();
-            }
-            MenuAction::ImportKeymapJson => {
-                self.import_keymap_dialog(window, cx);
-            }
-            MenuAction::SwitchCustomTheme(idx) => {
-                if let Some(id) = self
-                    .theme_loader
-                    .catalog()
-                    .iter()
-                    .filter(|e| !e.builtin)
-                    .nth(idx)
-                    .map(|e| e.id.clone())
-                {
-                    self.apply_theme_id(id, window, cx);
-                }
             }
             MenuAction::CloseTab => {
                 if let Some(slot) = self.focused_slot() {
@@ -2913,20 +2866,9 @@ impl Render for AppState {
             .then(|| self.open_menu_index)
             .flatten()
             .map(|idx| {
-                let extra_themes = if idx == 3 {
-                    self.theme_loader
-                        .catalog()
-                        .iter()
-                        .filter(|e| !e.builtin)
-                        .map(|e| format!("Theme: {}", e.display_name))
-                        .collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                };
                 InWindowMenuBar::render_dropdown(
                     idx,
                     &*self.keymap.read(),
-                    &extra_themes,
                     cx,
                     |this, action, window, cx| {
                         this.handle_menu_action(action, window, cx);
@@ -2980,6 +2922,7 @@ impl Render for AppState {
                             .flex()
                             .child(ActivityRail::render(
                                 self.chrome.active_view,
+                                &*self.keymap.read(),
                                 cx,
                                 |this, view, window, cx| {
                                     this.select_activity_view(view, window, cx);
@@ -3050,7 +2993,7 @@ impl Render for AppState {
                                     },
                                 )
                             }))
-                            .when(self.chrome.sidebar_visible, |col| {
+                            .when(self.chrome.sidebar_resize_handle_visible(), |col| {
                                 let handle_left = ACTIVITY_RAIL_WIDTH_PX
                                     + self.chrome.sidebar_width_px
                                     - crate::vm::SPLIT_HANDLE_HIT_PX * 0.5;

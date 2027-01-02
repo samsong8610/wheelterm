@@ -360,6 +360,14 @@ mod tests {
     }
 
     #[test]
+    fn palette_keeps_wheelterm_theme_shortcuts_for_e2e() {
+        let palette = CommandPalette::with_defaults();
+        let labels: Vec<_> = palette.entries.iter().map(|e| e.label).collect();
+        assert!(labels.contains(&"Theme: WheelTerm Light"));
+        assert!(labels.contains(&"Theme: WheelTerm Dark"));
+    }
+
+    #[test]
     fn selection_wraps() {
         let mut palette = CommandPalette::with_defaults();
         palette.set_query(String::new());

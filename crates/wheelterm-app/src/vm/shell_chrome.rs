@@ -68,6 +68,11 @@ impl ChromeLayoutState {
         }
         ACTIVITY_RAIL_WIDTH_PX + self.sidebar_width_px
     }
+
+    /// Sidebar width drag handle and separator are shown only when the sidebar is expanded.
+    pub fn sidebar_resize_handle_visible(&self) -> bool {
+        self.sidebar_visible
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -214,5 +219,13 @@ mod tests {
         assert!(pane_size_ok(200.0, 120.0));
         assert!(!pane_size_ok(199.0, 120.0));
         assert!(!pane_size_ok(200.0, 119.0));
+    }
+
+    #[test]
+    fn sidebar_resize_hidden_when_sidebar_collapsed() {
+        let mut chrome = ChromeLayoutState::default();
+        assert!(chrome.sidebar_resize_handle_visible());
+        chrome.sidebar_visible = false;
+        assert!(!chrome.sidebar_resize_handle_visible());
     }
 }

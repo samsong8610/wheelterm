@@ -52,6 +52,8 @@ pub struct DockSessionRegistry {
     pub layout: DockNode,
     pub tabs: HashMap<TabId, TerminalTab>,
     pub next_slot: usize,
+    /// Path into split nodes (`0` = first child, `1` = second) for the tab group that receives new tabs.
+    pub tab_focus_path: Vec<usize>,
     /// Profile id → live multiplexed SSH session id on worker thread.
     pub connections: HashMap<ConnectionKey, Uuid>,
 }
@@ -111,30 +113,110 @@ impl DockSessionRegistry {
     }
 
     fn push_tab_to_layout(&mut self, tab_id: TabId) {
-        push_tab_id(&mut self.layout, tab_id);
+        push_tab_id(&mut self.layout, &self.tab_focus_path, tab_id);
     }
 
     fn remove_tab_from_layout(&mut self, tab_id: &TabId) {
         remove_tab_id(&mut self.layout, tab_id);
     }
 
-    pub fn split_active(axis: SplitAxis, layout: DockNode) -> DockNode {
-        DockNode::Split {
+    /// Split the tab group at `tab_focus_path`, placing the new empty pane on the right/bottom.
+    pub fn split_focused_pane(&mut self, axis: SplitAxis) {
+        let focus_path = self.tab_focus_path.clone();
+        split_node_at_path(&mut self.layout, &focus_path, axis);
+        self.tab_focus_path = append_second_child(focus_path);
+    }
+
+    pub fn set_tab_focus_path(&mut self, path: Vec<usize>) {
+        self.tab_focus_path = path;
+    }
+}
+
+fn append_second_child(mut path: Vec<usize>) -> Vec<usize> {
+    path.push(1);
+    path
+}
+
+fn split_node_at_path(node: &mut DockNode, path: &[usize], axis: SplitAxis) {
+    if path.is_empty() {
+        let old = std::mem::take(node);
+        *node = DockNode::Split {
             axis,
             ratio: 0.5,
-            first: Box::new(layout),
+            first: Box::new(old),
             second: Box::new(DockNode::default()),
+        };
+        return;
+    }
+    match node {
+        DockNode::Split { first, second, .. } => {
+            let step = path[0];
+            let rest = &path[1..];
+            if step == 0 {
+                split_node_at_path(first, rest, axis);
+            } else {
+                split_node_at_path(second, rest, axis);
+            }
+        }
+        DockNode::Tabs { .. } => {
+            let old = std::mem::take(node);
+            *node = DockNode::Split {
+                axis,
+                ratio: 0.5,
+                first: Box::new(old),
+                second: Box::new(DockNode::default()),
+            };
         }
     }
 }
 
-fn push_tab_id(node: &mut DockNode, tab_id: TabId) {
+fn push_tab_id(node: &mut DockNode, focus_path: &[usize], tab_id: TabId) {
+    if focus_path.is_empty() {
+        match node {
+            DockNode::Tabs { tab_ids, active } => {
+                tab_ids.push(tab_id);
+                *active = tab_ids.len().saturating_sub(1);
+            }
+            DockNode::Split { first, .. } => push_tab_id(first, focus_path, tab_id),
+        }
+        return;
+    }
     match node {
+        DockNode::Split { first, second, .. } => {
+            if focus_path[0] == 0 {
+                push_tab_id(first, &focus_path[1..], tab_id);
+            } else {
+                push_tab_id(second, &focus_path[1..], tab_id);
+            }
+        }
         DockNode::Tabs { tab_ids, active } => {
             tab_ids.push(tab_id);
             *active = tab_ids.len().saturating_sub(1);
         }
-        DockNode::Split { first, .. } => push_tab_id(first, tab_id),
+    }
+}
+
+/// Whether the tabs node at `focus_path` has no terminal tabs (welcome-only empty pane).
+pub fn tabs_at_path_are_empty(node: &DockNode, focus_path: &[usize]) -> bool {
+    match tabs_node_at_path(node, focus_path) {
+        Some(DockNode::Tabs { tab_ids, .. }) => tab_ids.is_empty(),
+        _ => false,
+    }
+}
+
+fn tabs_node_at_path<'a>(node: &'a DockNode, path: &[usize]) -> Option<&'a DockNode> {
+    if path.is_empty() {
+        return Some(node);
+    }
+    match node {
+        DockNode::Split { first, second, .. } => {
+            if path[0] == 0 {
+                tabs_node_at_path(first, &path[1..])
+            } else {
+                tabs_node_at_path(second, &path[1..])
+            }
+        }
+        other => Some(other),
     }
 }
 
@@ -193,15 +275,38 @@ mod tests {
     }
 
     #[test]
-    fn split_wraps_layout() {
-        let layout = DockNode::default();
-        let split = DockSessionRegistry::split_active(SplitAxis::Vertical, layout);
+    fn split_focused_pane_adds_empty_second_child() {
+        let mut reg = DockSessionRegistry::default();
+        reg.split_focused_pane(SplitAxis::Horizontal);
         assert!(matches!(
-            split,
+            reg.layout,
             DockNode::Split {
-                axis: SplitAxis::Vertical,
+                axis: SplitAxis::Horizontal,
                 ..
             }
         ));
+        assert_eq!(reg.tab_focus_path, vec![1]);
+        assert!(tabs_at_path_are_empty(&reg.layout, &reg.tab_focus_path));
+    }
+
+    #[test]
+    fn new_tab_opens_in_focused_pane() {
+        let pid = Uuid::new_v4();
+        let mut reg = DockSessionRegistry::default();
+        reg.split_focused_pane(SplitAxis::Horizontal);
+        reg.tab_focus_path = vec![0];
+        let left = reg.open_tab(pid, "left");
+        reg.tab_focus_path = vec![1];
+        let right = reg.open_tab(pid, "right");
+        let left_tabs = tabs_node_at_path(&reg.layout, &[0]).unwrap();
+        let right_tabs = tabs_node_at_path(&reg.layout, &[1]).unwrap();
+        match left_tabs {
+            DockNode::Tabs { tab_ids, .. } => assert_eq!(tab_ids, &[left]),
+            _ => panic!("expected tabs in first pane"),
+        }
+        match right_tabs {
+            DockNode::Tabs { tab_ids, .. } => assert_eq!(tab_ids, &[right]),
+            _ => panic!("expected tabs in second pane"),
+        }
     }
 }

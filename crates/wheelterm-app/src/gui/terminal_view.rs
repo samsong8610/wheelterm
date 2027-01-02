@@ -279,6 +279,11 @@ impl BasePanel for TerminalPanel {
     fn panel_name(&self) -> &'static str {
         "terminal"
     }
+
+    fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_requested = true;
+        cx.notify();
+    }
 }
 
 impl Panel for TerminalPanel {
