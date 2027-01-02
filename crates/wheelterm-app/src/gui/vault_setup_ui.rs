@@ -110,6 +110,8 @@ impl VaultSetupUi {
                                         )
                                     }),
                             )
+                            // Footer stays left-aligned (not `justify_end`) so E2E-06 vault-skip
+                            // click ratios (~53.5% × 67.6% client) keep hitting "Use System Keyring Only".
                             .child(
                                 div()
                                     .flex()

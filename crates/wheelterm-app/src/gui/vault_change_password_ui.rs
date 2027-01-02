@@ -110,6 +110,9 @@ impl VaultChangePasswordUi {
                             .child(
                                 div()
                                     .flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_end()
                                     .gap_2()
                                     .child(
                                         div()

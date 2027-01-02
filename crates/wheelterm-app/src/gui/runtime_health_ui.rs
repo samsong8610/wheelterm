@@ -42,18 +42,25 @@ pub fn render_runtime_health_modal(
             )
             .child(
                 div()
-                    .id("runtime-health-close")
-                    .cursor_pointer()
+                    .flex()
+                    .w_full()
+                    .items_center()
+                    .justify_end()
                     .mt_2()
-                    .px_2()
-                    .py_1()
-                    .bg(primary_bg)
-                    .text_color(primary_fg)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.health_modal_open = false;
-                        cx.notify();
-                    }))
-                    .child("Close"),
+                    .child(
+                        div()
+                            .id("runtime-health-close")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .bg(primary_bg)
+                            .text_color(primary_fg)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.health_modal_open = false;
+                                cx.notify();
+                            }))
+                            .child("Close"),
+                    ),
             ),
         cx,
     ))
