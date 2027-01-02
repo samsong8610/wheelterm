@@ -27,6 +27,7 @@ mod status_bar;
 mod sync_input;
 mod tab_render_policy;
 mod terminal_interaction;
+mod terminal_keys;
 mod theme_tokens;
 mod transport_connect;
 mod transport_profiles;
@@ -97,6 +98,7 @@ pub use status_bar::{
 pub use sync_input::{SyncGroupId, SyncIndicator, SyncInputRegistry};
 pub use tab_render_policy::{TabRenderCoordinator, TabRenderMode};
 pub use terminal_interaction::{SearchMode, TerminalInteractionState};
+pub use terminal_keys::{encode_terminal_keystroke, TerminalKeystroke};
 pub use theme_tokens::{
     import_theme_file, parse_color_string, AnsiPalette, ResolvedTheme, Rgb01, ThemeCatalogEntry,
     ThemeImportError, ThemeLoader, ThemeParseError, ThemeSelection, UiShellTokens, WheelTermTheme,

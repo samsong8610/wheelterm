@@ -45,6 +45,10 @@ mod tests {
                 .unwrap_or_else(|e| panic!("load failed for {path_str}: {e}"));
             let bytes = loaded.unwrap_or_else(|| panic!("missing asset at {path_str}"));
             assert!(!bytes.is_empty(), "empty bytes for {path_str}");
+            assert!(
+                matches!(bytes, Cow::Borrowed(_)),
+                "icon {path_str} must be statically embedded (rust-embed debug-embed)"
+            );
             let text = std::str::from_utf8(&bytes).unwrap_or_else(|_| {
                 panic!("icon {path_str} is not utf-8 svg");
             });

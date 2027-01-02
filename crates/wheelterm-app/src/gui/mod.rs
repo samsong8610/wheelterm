@@ -30,6 +30,8 @@ mod wheelterm_assets;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use parking_lot::RwLock;
+
 use wheelterm_core::SessionLoggerMiddleware;
 use wheelterm_storage::{ComboSecretStore, EncryptedVaultSecretStore, VaultConfig};
 
@@ -175,7 +177,7 @@ pub struct AppState {
     disconnect_count: u64,
     tunnel_totals: TunnelTrafficTotals,
     health_notice: String,
-    keymap: KeymapRegistry,
+    keymap: Arc<RwLock<KeymapRegistry>>,
     theme_loader: ThemeLoader,
     chrome: ChromeLayoutState,
     ui_zoom: UiZoomState,
@@ -323,7 +325,7 @@ impl AppState {
             disconnect_count: 0,
             tunnel_totals: TunnelTrafficTotals::default(),
             health_notice: String::new(),
-            keymap,
+            keymap: Arc::new(RwLock::new(keymap)),
             theme_loader,
             chrome,
             ui_zoom,
@@ -471,16 +473,22 @@ impl AppState {
                 cx.notify();
             }
             UiSessionEvent::Connected { profile_id } => {
-                self.connection_flow
-                    .dock
-                    .register_connection(profile_id, Uuid::new_v4());
-                self.active_profile = Some(profile_id);
-                self.tunnel_panel
-                    .update(cx, |p, _| p.set_profile(profile_id));
-                self.sftp_panel
-                    .update(cx, |p, cx| p.set_connected(true, cx));
-                self.bridge.sftp_list_dir(profile_id, "/".into());
-                self.bridge.refresh_tunnels(profile_id);
+                let is_ssh = self
+                    .profiles
+                    .get(&profile_id)
+                    .is_some_and(|p| matches!(p.transport, TransportConfig::Ssh(_)));
+                if is_ssh {
+                    self.connection_flow
+                        .dock
+                        .register_connection(profile_id, Uuid::new_v4());
+                    self.active_profile = Some(profile_id);
+                    self.tunnel_panel
+                        .update(cx, |p, _| p.set_profile(profile_id));
+                    self.sftp_panel
+                        .update(cx, |p, cx| p.set_connected(true, cx));
+                    self.bridge.sftp_list_dir(profile_id, "/".into());
+                    self.bridge.refresh_tunnels(profile_id);
+                }
                 self.status = format!("Connected {profile_id}");
                 cx.notify();
             }
@@ -599,7 +607,7 @@ impl AppState {
             origin_px: origin,
             items: items_for_surface(
                 surface,
-                &self.keymap,
+                &*self.keymap.read(),
                 cfg!(target_os = "macos"),
                 group_state,
             ),
@@ -1079,8 +1087,17 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let sync_title = title.clone();
-        let term =
-            cx.new(|cx| TerminalPanel::new(title, tab_id, slot, self.bridge.clone(), window, cx));
+        let term = cx.new(|cx| {
+            TerminalPanel::new(
+                title,
+                tab_id,
+                slot,
+                self.bridge.clone(),
+                self.keymap.clone(),
+                window,
+                cx,
+            )
+        });
         let bridge = self.bridge.clone();
         let sync = self.sync_input.clone();
         let tab_slots = Arc::new(Mutex::new(HashMap::new()));
@@ -1128,8 +1145,19 @@ impl AppState {
                 self.tab_render.mode_for_slot(**slot) == crate::vm::TabRenderMode::Offscreen
             })
             .count() as u32;
+        let active_ssh_connections = self
+            .connection_flow
+            .dock
+            .connections
+            .keys()
+            .filter(|id| {
+                self.profiles
+                    .get(id)
+                    .is_some_and(|p| matches!(p.transport, TransportConfig::Ssh(_)))
+            })
+            .count() as u32;
         RuntimeHealthInputs {
-            active_ssh_connections: self.connection_flow.dock.connections.len() as u32,
+            active_ssh_connections,
             active_terminal_channels: self.terminals.len() as u32,
             tunnel_totals: self.tunnel_totals.clone(),
             disconnect_count: self.disconnect_count,
@@ -1140,7 +1168,7 @@ impl AppState {
     }
 
     fn ui_preferences(&self) -> UiPreferences {
-        UiPreferences::capture_from(&self.keymap, &self.theme_loader)
+        UiPreferences::capture_from(&self.keymap.read(), &self.theme_loader)
     }
 
     fn apply_theme_id(
@@ -1164,7 +1192,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.keymap.set_preset(preset);
+        self.keymap.write().set_preset(preset);
         self.status = format!("Keymap preset: {:?}", preset);
         self.persist_workspace();
         let _ = window;
@@ -1174,6 +1202,7 @@ impl AppState {
     fn export_keymap_json(&mut self) -> Result<(), String> {
         let json = self
             .keymap
+            .read()
             .export_json()
             .map_err(|e| format!("export failed: {e}"))?;
         let path = self.paths.root.join("keymap-export.json");
@@ -1184,7 +1213,10 @@ impl AppState {
 
     fn import_keymap_from_path(&mut self, path: &std::path::Path) -> Result<(), String> {
         let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        self.keymap.import_json(&raw).map_err(|e| e.to_string())?;
+        self.keymap
+            .write()
+            .import_json(&raw)
+            .map_err(|e| e.to_string())?;
         self.status = format!("Keymap imported from {}", path.display());
         self.persist_workspace();
         Ok(())
@@ -1306,7 +1338,7 @@ impl AppState {
     fn open_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = SettingsModalState::open_from_app(
             &self.theme_loader.selection,
-            &self.keymap,
+            &self.keymap.read(),
             self.ui_zoom,
         );
         self.settings_modal.update(cx, |ui, cx| {
@@ -1320,7 +1352,7 @@ impl AppState {
         let Some(modal) = self.settings_modal.read(cx).modal.clone() else {
             return;
         };
-        modal.apply_to_keymap(&mut self.keymap);
+        modal.apply_to_keymap(&mut self.keymap.write());
         self.theme_loader.selection = modal.theme_selection.clone();
         self.ui_zoom = modal.zoom;
         let resolved = self.theme_loader.active_theme(&self.paths);
@@ -2468,15 +2500,16 @@ impl AppState {
         };
 
         if !self.command_palette.open {
-            if let Some(action) = self.keymap.resolve_global(&keystroke.key, &mods) {
+            let global_action = self.keymap.read().resolve_global(&keystroke.key, &mods);
+            if let Some(action) = global_action {
                 self.dispatch_keymap_action(action, window, cx);
                 return;
             }
             return;
         }
 
-        let palette_hotkey =
-            self.keymap.resolve_global(&keystroke.key, &mods) == Some(KeymapAction::CommandPalette);
+        let palette_hotkey = self.keymap.read().resolve_global(&keystroke.key, &mods)
+            == Some(KeymapAction::CommandPalette);
         if palette_hotkey && self.command_palette.open {
             self.command_palette.open = false;
             cx.notify();
@@ -2864,7 +2897,7 @@ impl Render for AppState {
         let menu_bar = show_in_window_menu.then(|| {
             InWindowMenuBar::render(
                 self.open_menu_index,
-                &self.keymap,
+                &*self.keymap.read(),
                 cx,
                 |this, idx, _, cx| {
                     this.open_menu_index = if this.open_menu_index == Some(idx) {
@@ -2892,7 +2925,7 @@ impl Render for AppState {
                 };
                 InWindowMenuBar::render_dropdown(
                     idx,
-                    &self.keymap,
+                    &*self.keymap.read(),
                     &extra_themes,
                     cx,
                     |this, action, window, cx| {
@@ -2900,9 +2933,14 @@ impl Render for AppState {
                     },
                 )
             });
-        let toolbar = MainToolbar::render(&self.keymap, sync_on, cx, |this, action, window, cx| {
-            this.handle_toolbar_action(action, window, cx);
-        });
+        let toolbar = MainToolbar::render(
+            &*self.keymap.read(),
+            sync_on,
+            cx,
+            |this, action, window, cx| {
+                this.handle_toolbar_action(action, window, cx);
+            },
+        );
         const WORKSPACE_MAIN_W: f32 = 900.0;
         const WORKSPACE_MAIN_H: f32 = 560.0;
         let main_origin_x = ACTIVITY_RAIL_WIDTH_PX

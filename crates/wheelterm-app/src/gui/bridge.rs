@@ -10,6 +10,7 @@ use crossbeam_channel::{bounded, Receiver, Sender};
 use gpui_kit::AsyncApp;
 use parking_lot::Mutex as PMutex;
 use tokio::runtime::Runtime;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use uuid::Uuid;
 use wheelterm_core::{
     CoreError, Profile, ProfileId, RemoteDirEntry, TerminalSession, TransferCancellation,
@@ -140,9 +141,17 @@ enum WorkerCmd {
     Shutdown,
 }
 
+enum SlotIoCommand {
+    Write(Vec<u8>),
+    Resize { cols: u16, rows: u16 },
+    Stop,
+}
+
+type SlotIoHandle = UnboundedSender<SlotIoCommand>;
+
 struct LiveConnection {
     conn: Arc<SshConnection>,
-    shells: HashMap<usize, SshShellSession>,
+    shells: HashMap<usize, SlotIoHandle>,
 }
 
 enum NativeSlot {
@@ -185,7 +194,7 @@ impl NativeSlot {
 }
 
 pub struct SessionBridge {
-    worker_tx: Sender<WorkerCmd>,
+    worker_tx: UnboundedSender<WorkerCmd>,
     ui_rx: Receiver<UiSessionEvent>,
     approved: Arc<std::sync::Mutex<HashSet<String>>>,
     pending_ui: Arc<PMutex<Vec<UiSessionEvent>>>,
@@ -194,7 +203,7 @@ pub struct SessionBridge {
 
 impl SessionBridge {
     pub fn new(approved: Arc<std::sync::Mutex<HashSet<String>>>) -> Self {
-        let (worker_tx, worker_rx) = bounded(512);
+        let (worker_tx, worker_rx) = tokio::sync::mpsc::unbounded_channel();
         let (ui_tx, ui_rx) = bounded(EVENT_CAP);
         let approved_worker = approved.clone();
         let pending_ui = Arc::new(PMutex::new(Vec::new()));
@@ -346,7 +355,7 @@ fn make_policy(approved: Arc<std::sync::Mutex<HashSet<String>>>) -> KnownHostsPo
 }
 
 fn worker_main(
-    worker_rx: Receiver<WorkerCmd>,
+    mut worker_rx: UnboundedReceiver<WorkerCmd>,
     ui_tx: Sender<UiSessionEvent>,
     approved: Arc<std::sync::Mutex<HashSet<String>>>,
 ) {
@@ -354,12 +363,13 @@ fn worker_main(
     let rt = Runtime::new().expect("tokio runtime");
     rt.block_on(async move {
         let mut connections: HashMap<ProfileId, LiveConnection> = HashMap::new();
-        let mut native_slots: HashMap<usize, NativeSlot> = HashMap::new();
+        let mut native_slots: HashMap<usize, SlotIoHandle> = HashMap::new();
+        let mut output_readers: HashMap<usize, tokio::task::JoinHandle<()>> = HashMap::new();
         let mut slot_owner: HashMap<usize, ProfileId> = HashMap::new();
         let mut engines: HashMap<usize, AlacrittyTerminalEngine> = HashMap::new();
         let mut sftp_handles: HashMap<ProfileId, Arc<SftpController>> = HashMap::new();
 
-        while let Ok(cmd) = worker_rx.recv() {
+        while let Some(cmd) = worker_rx.recv().await {
             match cmd {
                 WorkerCmd::Shutdown => break,
                 WorkerCmd::Connect {
@@ -374,6 +384,7 @@ fn worker_main(
                                 profile_id,
                                 slot,
                                 &mut native_slots,
+                                &mut output_readers,
                                 &mut slot_owner,
                                 &ui_tx,
                             )
@@ -383,8 +394,15 @@ fn worker_main(
                         TransportConfig::Ssh(_) => {}
                     }
                     if connections.contains_key(&profile_id) {
-                        open_shell(&mut connections, &mut slot_owner, &ui_tx, profile_id, slot)
-                            .await;
+                        open_shell(
+                            &mut connections,
+                            &mut output_readers,
+                            &mut slot_owner,
+                            &ui_tx,
+                            profile_id,
+                            slot,
+                        )
+                        .await;
                         continue;
                     }
                     let (host, port) = ssh_endpoint(&profile);
@@ -398,8 +416,15 @@ fn worker_main(
                                 },
                             );
                             let _ = ui_tx.send(UiSessionEvent::Connected { profile_id });
-                            open_shell(&mut connections, &mut slot_owner, &ui_tx, profile_id, slot)
-                                .await;
+                            open_shell(
+                                &mut connections,
+                                &mut output_readers,
+                                &mut slot_owner,
+                                &ui_tx,
+                                profile_id,
+                                slot,
+                            )
+                            .await;
                             push_tunnels(&connections, &ui_tx, profile_id).await;
                         }
                         Err(CoreError::UnknownSshHost { fingerprint_sha256 }) => {
@@ -423,19 +448,30 @@ fn worker_main(
                     }
                 }
                 WorkerCmd::OpenShell { profile_id, slot } => {
-                    open_shell(&mut connections, &mut slot_owner, &ui_tx, profile_id, slot).await;
+                    open_shell(
+                        &mut connections,
+                        &mut output_readers,
+                        &mut slot_owner,
+                        &ui_tx,
+                        profile_id,
+                        slot,
+                    )
+                    .await;
                 }
                 WorkerCmd::CloseSlot { profile_id, slot } => {
+                    if let Some(handle) = output_readers.remove(&slot) {
+                        handle.abort();
+                    }
                     slot_owner.remove(&slot);
                     engines.remove(&slot);
                     if let Some(native) = native_slots.remove(&slot) {
-                        native.kill().await;
+                        let _ = native.send(SlotIoCommand::Stop);
                         if !slot_owner.values().any(|p| *p == profile_id) {
                             let _ = ui_tx.send(UiSessionEvent::Disconnected { profile_id });
                         }
                     } else if let Some(live) = connections.get_mut(&profile_id) {
                         if let Some(shell) = live.shells.remove(&slot) {
-                            shell.close();
+                            let _ = shell.send(SlotIoCommand::Stop);
                         }
                         let _ = live.conn.maybe_disconnect_if_idle().await;
                         if live.conn.is_disconnected() {
@@ -447,22 +483,22 @@ fn worker_main(
                 }
                 WorkerCmd::Write { slot, data } => {
                     if let Some(native) = native_slots.get(&slot) {
-                        let _ = native.write(&data).await;
+                        let _ = native.send(SlotIoCommand::Write(data));
                     } else if let Some(profile_id) = slot_owner.get(&slot) {
                         if let Some(live) = connections.get(profile_id) {
                             if let Some(shell) = live.shells.get(&slot) {
-                                let _ = shell.write(&data).await;
+                                let _ = shell.send(SlotIoCommand::Write(data));
                             }
                         }
                     }
                 }
                 WorkerCmd::Resize { slot, cols, rows } => {
                     if let Some(native) = native_slots.get(&slot) {
-                        let _ = native.resize(cols, rows).await;
+                        let _ = native.send(SlotIoCommand::Resize { cols, rows });
                     } else if let Some(profile_id) = slot_owner.get(&slot) {
                         if let Some(live) = connections.get(profile_id) {
                             if let Some(shell) = live.shells.get(&slot) {
-                                let _ = shell.resize(cols, rows).await;
+                                let _ = shell.send(SlotIoCommand::Resize { cols, rows });
                             }
                         }
                     }
@@ -494,8 +530,11 @@ fn worker_main(
                 }
                 WorkerCmd::Disconnect { profile_id } => {
                     if let Some(live) = connections.remove(&profile_id) {
-                        for (_, shell) in live.shells {
-                            shell.close();
+                        for (slot, shell) in live.shells {
+                            if let Some(handle) = output_readers.remove(&slot) {
+                                handle.abort();
+                            }
+                            let _ = shell.send(SlotIoCommand::Stop);
                         }
                         let _ = live.conn.close().await;
                         sftp_handles.remove(&profile_id);
@@ -591,24 +630,86 @@ fn worker_main(
                     );
                 }
             }
-
-            pump_outputs(
-                &mut connections,
-                &mut native_slots,
-                &slot_owner,
-                &mut engines,
-                &ui_tx,
-            )
-            .await;
         }
     });
+}
+
+fn spawn_native_session_io(
+    slot: usize,
+    mut native: NativeSlot,
+    ui_tx: Sender<UiSessionEvent>,
+) -> (SlotIoHandle, tokio::task::JoinHandle<()>) {
+    let (cmd_tx, mut cmd_rx) = unbounded_channel();
+    let ui = ui_tx.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                Some(cmd) = cmd_rx.recv() => match cmd {
+                    SlotIoCommand::Write(data) => {
+                        let _ = native.write(&data).await;
+                    }
+                    SlotIoCommand::Resize { cols, rows } => {
+                        let _ = native.resize(cols, rows).await;
+                    }
+                    SlotIoCommand::Stop => break,
+                },
+                bytes = native.recv_output() => {
+                    match bytes {
+                        Some(bytes) => {
+                            let _ = ui.send(UiSessionEvent::Output { slot, bytes });
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+        native.kill().await;
+    });
+    (cmd_tx, handle)
+}
+
+fn spawn_ssh_session_io(
+    slot: usize,
+    mut shell: SshShellSession,
+    ui_tx: Sender<UiSessionEvent>,
+) -> (SlotIoHandle, tokio::task::JoinHandle<()>) {
+    let (cmd_tx, mut cmd_rx) = unbounded_channel();
+    let ui = ui_tx.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                Some(cmd) = cmd_rx.recv() => match cmd {
+                    SlotIoCommand::Write(data) => {
+                        let _ = shell.write(&data).await;
+                    }
+                    SlotIoCommand::Resize { cols, rows } => {
+                        let _ = shell.resize(cols, rows).await;
+                    }
+                    SlotIoCommand::Stop => break,
+                },
+                bytes = shell.recv_output() => {
+                    match bytes {
+                        Some(bytes) => {
+                            let _ = ui.send(UiSessionEvent::Output { slot, bytes });
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+        shell.close();
+    });
+    (cmd_tx, handle)
 }
 
 async fn connect_native_transport(
     profile: &Profile,
     profile_id: ProfileId,
     slot: usize,
-    native_slots: &mut HashMap<usize, NativeSlot>,
+    native_slots: &mut HashMap<usize, SlotIoHandle>,
+    output_readers: &mut HashMap<usize, tokio::task::JoinHandle<()>>,
     slot_owner: &mut HashMap<usize, ProfileId>,
     ui_tx: &Sender<UiSessionEvent>,
 ) {
@@ -621,7 +722,9 @@ async fn connect_native_transport(
     };
     match result {
         Ok(native) => {
-            native_slots.insert(slot, native);
+            let (cmd_tx, handle) = spawn_native_session_io(slot, native, ui_tx.clone());
+            native_slots.insert(slot, cmd_tx);
+            output_readers.insert(slot, handle);
             slot_owner.insert(slot, profile_id);
             let _ = ui_tx.send(UiSessionEvent::Connected { profile_id });
             let _ = ui_tx.send(UiSessionEvent::ShellReady { profile_id, slot });
@@ -643,6 +746,7 @@ fn ssh_endpoint(profile: &Profile) -> (String, u16) {
 
 async fn open_shell(
     connections: &mut HashMap<ProfileId, LiveConnection>,
+    output_readers: &mut HashMap<usize, tokio::task::JoinHandle<()>>,
     slot_owner: &mut HashMap<usize, ProfileId>,
     ui_tx: &Sender<UiSessionEvent>,
     profile_id: ProfileId,
@@ -656,7 +760,9 @@ async fn open_shell(
     };
     match live.conn.open_shell(80, 24).await {
         Ok(shell) => {
-            live.shells.insert(slot, shell);
+            let (cmd_tx, handle) = spawn_ssh_session_io(slot, shell, ui_tx.clone());
+            live.shells.insert(slot, cmd_tx);
+            output_readers.insert(slot, handle);
             slot_owner.insert(slot, profile_id);
             let _ = ui_tx.send(UiSessionEvent::ShellReady { profile_id, slot });
         }
@@ -742,40 +848,60 @@ async fn push_tunnels(
     }
 }
 
-async fn pump_outputs(
-    connections: &mut HashMap<ProfileId, LiveConnection>,
-    native_slots: &mut HashMap<usize, NativeSlot>,
-    slot_owner: &HashMap<usize, ProfileId>,
-    engines: &mut HashMap<usize, AlacrittyTerminalEngine>,
-    ui_tx: &Sender<UiSessionEvent>,
-) {
-    let slots: Vec<usize> = slot_owner.keys().copied().collect();
-    for slot in slots {
-        if let Some(native) = native_slots.get_mut(&slot) {
-            while let Some(bytes) = native.recv_output().await {
-                let engine = engines
-                    .entry(slot)
-                    .or_insert_with(|| AlacrittyTerminalEngine::new(80, 24));
-                let _ = engine.write_bytes(&bytes);
-                let _ = ui_tx.send(UiSessionEvent::Output { slot, bytes });
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::vm::quick_local_shell_profile;
+
+    #[test]
+    fn session_bridge_local_shell_echo_roundtrip() {
+        let bridge = SessionBridge::new(Arc::new(std::sync::Mutex::new(HashSet::new())));
+        let profile = quick_local_shell_profile();
+        let profile_id = profile.id;
+        bridge.connect_profile(profile, profile_id, 0);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut saw_ready = false;
+        let mut saw_ok = false;
+        let mut captured: Vec<String> = Vec::new();
+
+        while Instant::now() < deadline {
+            for ev in bridge.drain_events() {
+                match ev {
+                    UiSessionEvent::ShellReady { slot: 0, .. } if !saw_ready => {
+                        saw_ready = true;
+                        thread::sleep(Duration::from_millis(80));
+                        #[cfg(windows)]
+                        bridge.write(0, b"echo WHEELTERM_OK\r");
+                        #[cfg(not(windows))]
+                        bridge.write(0, b"printf WHEELTERM_OK\n");
+                    }
+                    UiSessionEvent::Output { slot: 0, bytes } => {
+                        let chunk = String::from_utf8_lossy(&bytes).into_owned();
+                        if chunk.contains("WHEELTERM_OK") {
+                            saw_ok = true;
+                        }
+                        if captured.len() < 8 {
+                            captured.push(chunk);
+                        }
+                    }
+                    _ => {}
+                }
             }
-            continue;
+            if saw_ok {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
         }
-        let Some(profile_id) = slot_owner.get(&slot) else {
-            continue;
-        };
-        let Some(live) = connections.get_mut(profile_id) else {
-            continue;
-        };
-        let Some(shell) = live.shells.get_mut(&slot) else {
-            continue;
-        };
-        while let Some(bytes) = shell.recv_output().await {
-            let engine = engines
-                .entry(slot)
-                .or_insert_with(|| AlacrittyTerminalEngine::new(80, 24));
-            let _ = engine.write_bytes(&bytes);
-            let _ = ui_tx.send(UiSessionEvent::Output { slot, bytes });
-        }
+
+        bridge.close_slot(profile_id, 0);
+        assert!(
+            saw_ok,
+            "expected WHEELTERM_OK in local shell output within 2s (ready={saw_ready}, chunks={captured:?})"
+        );
     }
 }
