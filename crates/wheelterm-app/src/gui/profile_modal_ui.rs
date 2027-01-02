@@ -270,11 +270,10 @@ impl ProfileModalUi {
                 )
             });
 
-        let footer = div()
+        let save_cancel_group = div()
             .flex()
-            .w_full()
+            .flex_row()
             .items_center()
-            .justify_between()
             .gap_2()
             .child(
                 div()
@@ -293,38 +292,47 @@ impl ProfileModalUi {
             )
             .child(
                 div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("profile-modal-cancel")
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.profile_modal
-                                    .update(cx, |ui, _| ui.cancel_pending = true);
-                                cx.notify();
-                            }))
-                            .child("Cancel"),
-                    )
-                    .when(edit_mode, |row| {
-                        row.child(
-                            div()
-                                .id("profile-modal-delete")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .text_color(rgb(0xff8888))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.profile_modal
-                                        .update(cx, |ui, _| ui.delete_profile_pending = true);
-                                    cx.notify();
-                                }))
-                                .child("Delete"),
-                        )
-                    }),
+                    .id("profile-modal-cancel")
+                    .cursor_pointer()
+                    .px_2()
+                    .py_1()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.profile_modal
+                            .update(cx, |ui, _| ui.cancel_pending = true);
+                        cx.notify();
+                    }))
+                    .child("Cancel"),
             );
+
+        let footer = if edit_mode {
+            div()
+                .flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .id("profile-modal-delete")
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .text_color(rgb(0xff8888))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.profile_modal
+                                .update(cx, |ui, _| ui.delete_profile_pending = true);
+                            cx.notify();
+                        }))
+                        .child("Delete"),
+                )
+                .child(save_cancel_group)
+        } else {
+            div()
+                .flex()
+                .w_full()
+                .items_center()
+                .justify_end()
+                .child(save_cancel_group)
+        };
 
         Some(unified_modal_root(
             div()
@@ -498,6 +506,9 @@ fn render_delete_confirm(
             .child(
                 div()
                     .flex()
+                    .w_full()
+                    .items_center()
+                    .justify_end()
                     .gap_2()
                     .child(
                         div()

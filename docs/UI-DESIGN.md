@@ -42,7 +42,9 @@
 
 ### 1.4.2 弹窗按钮顺序（U9）
 
-所有模态框底栏统一：**主操作（Save / Apply / Create / Confirm / Unlock / Trust 等）在最左**，取消 / 跳过 / 删除等次级操作在其右侧。
+底栏操作按钮组整体右对齐（`justify_end`，按钮间距 `8px` / `gap_2()`），组内**主操作**（Save / Apply / Create / Confirm / Unlock / Trust 等）在左、**取消 / 跳过**在右：`[               [Save] [Cancel]]`。
+
+编辑态存在危险操作（如 Delete）时，危险按钮单独置于底栏最左侧；右侧仍保持 `[主操作] [取消]` 紧凑分组（`justify_between()`：左侧 Delete，右侧 `flex_row` + `gap_2()` 的 Save / Cancel），勿将 Save 与 Cancel 拉到两端对齐。
 
 ### 1.4.3 主题与 Keymap 入口（U9）
 

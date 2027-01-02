@@ -59,6 +59,9 @@ impl ModalLayer {
                         .child(
                             div()
                                 .flex()
+                                .w_full()
+                                .items_center()
+                                .justify_end()
                                 .gap_2()
                                 .child(approve_btn(
                                     cx,
@@ -98,14 +101,16 @@ impl ModalLayer {
                         .child(format!("Connection to {host}:{port} is blocked."))
                         .child("Remove the old known_hosts entry before reconnecting.")
                         .child(
-                            div()
-                                .id("host-dismiss")
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.modals.host_key = HostKeyModal::None;
-                                    cx.notify();
-                                }))
-                                .child("Dismiss"),
+                            div().flex().w_full().items_center().justify_end().child(
+                                div()
+                                    .id("host-dismiss")
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.modals.host_key = HostKeyModal::None;
+                                        cx.notify();
+                                    }))
+                                    .child("Dismiss"),
+                            ),
                         ),
                     cx,
                 ))
@@ -144,6 +149,9 @@ impl ModalLayer {
                         .child(
                             div()
                                 .flex()
+                                .w_full()
+                                .items_center()
+                                .justify_end()
                                 .gap_2()
                                 .child(
                                     div()

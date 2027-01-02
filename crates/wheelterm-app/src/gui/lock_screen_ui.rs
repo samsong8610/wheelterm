@@ -103,18 +103,25 @@ impl LockScreenUi {
                             )
                             .child(
                                 div()
-                                    .id("unlock-submit")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded(px(4.))
-                                    .bg(primary_bg)
-                                    .text_color(primary_fg)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.submit_pending = true;
-                                        cx.notify();
-                                    }))
-                                    .child("Unlock (Enter)"),
+                                    .flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_end()
+                                    .child(
+                                        div()
+                                            .id("unlock-submit")
+                                            .cursor_pointer()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded(px(4.))
+                                            .bg(primary_bg)
+                                            .text_color(primary_fg)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.submit_pending = true;
+                                                cx.notify();
+                                            }))
+                                            .child("Unlock (Enter)"),
+                                    ),
                             ),
                     ),
             )
